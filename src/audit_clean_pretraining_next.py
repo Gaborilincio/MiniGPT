@@ -85,6 +85,14 @@ def add_reservoir(bucket: list[dict], row: dict, seen: int, limit: int, rng: ran
         bucket[index] = row
 
 
+def add_longest(bucket: list[dict], row: dict, limit: int) -> None:
+    if len(bucket) < limit:
+        bucket.append(row)
+    elif row["_audit_tokens"] > bucket[-1]["_audit_tokens"]:
+        bucket[-1] = row
+    bucket.sort(key=lambda item: item["_audit_tokens"], reverse=True)
+
+
 def near_key(text: str) -> str:
     normalized = re.sub(r"\W+", " ", text.lower(), flags=re.UNICODE).strip()
     return hashlib.sha1((normalized[:800] + " " + normalized[-800:]).encode("utf-8")).hexdigest()
@@ -126,9 +134,7 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
                 accepted_documents += 1
                 accepted_tokens += tokens
             add_reservoir(random_sample, row, total_documents, sample_size, rng)
-            add_reservoir(longest, row, total_documents, sample_size, rng)
-            longest.sort(key=lambda item: item["_audit_tokens"], reverse=True)
-            del longest[sample_size:]
+            add_longest(longest, row, sample_size)
             for reason in labels:
                 add_reservoir(strata[reason], row, total_documents, sample_size, rng)
             domain_counts[urlparse(str(row.get("url") or "")).netloc.lower()] += 1

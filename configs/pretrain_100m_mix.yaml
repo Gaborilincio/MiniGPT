@@ -21,7 +21,8 @@ data:
 
 training:
   seed: 42
-  steps: 10000
+  # 9854 pasos existentes + 10000 pasos nuevos al usar --resume-from.
+  steps: 19854
   eval_every: 250
   eval_batches: 256
   grad_accum_steps: 16

@@ -134,6 +134,17 @@ La auditoría y línea base de Wikipedia están en
 preparada para mezclar Wikipedia y web, sin iniciar entrenamiento, es
 `configs/pretrain_100m_mix.yaml`.
 
+Cuando decidas iniciarlo, la continuación prevista sería:
+
+```powershell
+python src/pretrain.py `
+  --config configs/pretrain_100m_mix.yaml `
+  --steps 19854 `
+  --resume-from checkpoints/pretrain_100m_continue/best.pt
+```
+
+Este comando no se ha ejecutado.
+
 ## Resultados
 
 El tamaño del modelo, el vocabulario, las secuencias y los parámetros de

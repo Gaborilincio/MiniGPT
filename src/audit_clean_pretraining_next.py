@@ -15,6 +15,7 @@ import re
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 from pathlib import Path
+from itertools import combinations
 from urllib.parse import urlparse
 
 
@@ -76,6 +77,37 @@ def classify(row: dict) -> list[dict[str, str]]:
     return reasons
 
 
+def high_confidence_classify(row: dict) -> list[str]:
+    """Reglas estrictas; los casos dudosos se conservan."""
+    text = str(row.get("text", ""))
+    lower = text.lower()
+    words = text_words(text)
+    reasons = []
+    if HTML_RE.search(text):
+        reasons.append("html_tag")
+    if ("cookie" in lower and any(term in lower for term in ("aceptar", "consentimiento", "privacidad", "configuración"))) or "aceptar todas las cookies" in lower:
+        reasons.append("cookie_consent_boilerplate")
+    menu_hits = sum(lower.count(term) for term in MENU_TERMS)
+    if (menu_hits >= 5 and sum(lower[:600].count(term) for term in MENU_TERMS) >= 3) or (" - inicio - " in lower[:600] and " - contacto - " in lower[:600]):
+        reasons.append("navigation_menu")
+    repeated_block = bool(re.search(r"([A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9 ,;:]{50,180})\s+\1\s+\1", text, re.I))
+    unique_ratio = len(set(words)) / len(words) if words else 1.0
+    if repeated_block or (len(words) >= 500 and unique_ratio < 0.16):
+        reasons.append("obvious_repetition")
+    url = str(row.get("url") or "").lower()
+    product_url = any(part in url for part in ("/shop/", "/producto", "/products", "/tienda", "/oferta", "/reserv"))
+    cta = any(term in lower for term in ("añadir al carrito", "agregar al carrito", "comprar ahora", "envío gratis", "envio gratis", "hacer pedido", "reserva ahora", "ver disponibilidad"))
+    has_price = bool(re.search(r"(?:[$€£]\s*\d|\d+[,.]\d+\s*(?:€|usd|dólares|pesos))", lower))
+    article_signal = any(term in lower for term in ARTICLE_SIGNALS)
+    if product_url and (cta or has_price) and not article_signal:
+        reasons.append("pure_commercial_page")
+    spanish_hits = sum(word in SPANISH_WORDS for word in words)
+    other_hits = sum(word in OTHER_LANGUAGE_WORDS for word in words)
+    if len(words) >= 100 and other_hits >= 12 and other_hits > spanish_hits * 3:
+        reasons.append("mostly_non_spanish")
+    return reasons
+
+
 def add_reservoir(bucket: list[dict], row: dict, seen: int, limit: int, rng: random.Random) -> None:
     if len(bucket) < limit:
         bucket.append(row)
@@ -104,12 +136,19 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
     random_sample: list[dict] = []
     strata: dict[str, list[dict]] = defaultdict(list)
     longest: list[dict] = []
+    independent_random: list[dict] = []
+    repetition_candidates: list[dict] = []
+    accepted_commercial: list[dict] = []
     exact_hashes: set[str] = set()
     exact_duplicates = 0
     total_documents = total_tokens = 0
     accepted_documents = accepted_tokens = rejected_documents = rejected_tokens = 0
     rejection_counts = Counter()
     rejection_tokens = Counter()
+    high_confidence_counts = Counter()
+    high_confidence_tokens = Counter()
+    high_confidence_document_count = 0
+    high_confidence_token_count = 0
     domain_counts = Counter()
     full_near_groups: dict[str, list[dict]] = defaultdict(list)
 
@@ -124,8 +163,15 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
                 exact_duplicates += 1
             exact_hashes.add(text_hash)
             row = {**row, "_line": row_number, "_audit_tokens": tokens, "_audit_reasons": classify(row)}
+            row["_high_confidence_reasons"] = high_confidence_classify(row)
             full_near_groups[near_key(str(row.get("text", "")))].append({"line": row_number, "url": row.get("url"), "tokens": tokens, "sha256": text_hash})
             labels = {item["rule"] for item in row["_audit_reasons"]}
+            if row["_high_confidence_reasons"]:
+                high_confidence_document_count += 1
+                high_confidence_token_count += tokens
+                for reason in row["_high_confidence_reasons"]:
+                    high_confidence_counts[reason] += 1
+                    high_confidence_tokens[reason] += tokens
             if labels:
                 rejected_documents += 1
                 rejected_tokens += tokens
@@ -136,9 +182,15 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
                 accepted_documents += 1
                 accepted_tokens += tokens
             add_reservoir(random_sample, row, total_documents, sample_size, rng)
+            add_reservoir(independent_random, row, total_documents, 100, rng)
             add_longest(longest, row, sample_size)
             for reason in labels:
                 add_reservoir(strata[reason], row, total_documents, sample_size, rng)
+            if "obvious_ocr_or_repetition" in labels:
+                add_reservoir(repetition_candidates, row, total_documents, 100, rng)
+            commercial_suspicious = any(part in str(row.get("url") or "").lower() for part in ("/shop/", "/producto", "/products", "/tienda", "/oferta", "/reserv")) or sum(str(row.get("text", "")).lower().count(term) for term in COMMERCIAL_TERMS) >= 2
+            if commercial_suspicious and not labels:
+                add_reservoir(accepted_commercial, row, total_documents, 100, rng)
             domain_counts[urlparse(str(row.get("url") or "")).netloc.lower()] += 1
 
     selected: dict[str, dict] = {}
@@ -173,9 +225,23 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
             "rejected_tokens": sum(row["_audit_tokens"] for row in rows if row["_audit_reasons"]),
             "max_tokens": max((row["_audit_tokens"] for row in rows), default=0),
         }
+    overlap = {}
+    stratum_key_sets = {name: set(keys) for name, keys in selected_strata.items()}
+    for left, right in combinations(stratum_key_sets, 2):
+        keys = stratum_key_sets[left] & stratum_key_sets[right]
+        overlap[f"{left}__{right}"] = {
+            "documents": len(keys),
+            "tokens": sum(row_by_key[key]["_audit_tokens"] for key in keys if key in row_by_key),
+        }
+
+    membership = defaultdict(list)
+    for name, keys in selected_strata.items():
+        for key in set(keys):
+            membership[key].append(name)
 
     review_rows = []
     for row in selected_rows:
+        key = row.get("sha256") or str(row["_line"])
         review_rows.append({
             "line": row["_line"],
             "url": row.get("url"),
@@ -183,12 +249,32 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
             "characters": len(str(row.get("text", ""))),
             "decision": "reject_candidate" if row["_audit_reasons"] else "accept_candidate",
             "rules": [item["rule"] for item in row["_audit_reasons"]],
+            "high_confidence_rules": row["_high_confidence_reasons"],
+            "strata": membership[key],
             "fragment": fragment(str(row.get("text", ""))),
         })
     review_rows.sort(key=lambda item: (item["decision"], item["line"]))
     (output_dir / "stratified_1000_review.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in review_rows), encoding="utf-8")
     (output_dir / "rejected_candidates.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in review_rows if row["decision"] == "reject_candidate"), encoding="utf-8")
     (output_dir / "accepted_candidates.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in review_rows if row["decision"] == "accept_candidate"), encoding="utf-8")
+
+    def independent_review(rows: list[dict], source: str) -> list[dict]:
+        return [{
+            "selection_source": source,
+            "line": row["_line"],
+            "url": row.get("url"),
+            "tokens": row["_audit_tokens"],
+            "characters": len(str(row.get("text", ""))),
+            "current_rules": [item["rule"] for item in row["_audit_reasons"]],
+            "high_confidence_rules": row["_high_confidence_reasons"],
+            "decision": "reject_high_confidence" if row["_high_confidence_reasons"] else "keep_for_now",
+            "fragment": fragment(str(row.get("text", ""))),
+        } for row in rows]
+
+    independent_rows = independent_review(independent_random, "random_independent")
+    independent_rows += independent_review(repetition_candidates, "repetition_rejects")
+    independent_rows += independent_review(accepted_commercial, "accepted_commercial_suspects")
+    (output_dir / "independent_false_positive_review.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in independent_rows), encoding="utf-8")
 
     near_groups: dict[str, list[dict]] = defaultdict(list)
     for row in selected_rows:
@@ -229,6 +315,7 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
         "sample_rule_counts_documents": dict(sample_rule_counts),
         "sample_rule_counts_tokens": dict(sample_rule_tokens),
         "sample_strata_stats": stratum_stats,
+        "sample_strata_overlap": overlap,
         "total_documents": total_documents,
         "total_tokens": total_tokens,
         "exact_duplicates": exact_duplicates,
@@ -238,6 +325,13 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
         "would_reject_tokens": rejected_tokens,
         "rejection_counts_documents": dict(rejection_counts),
         "rejection_counts_tokens": dict(rejection_tokens),
+        "high_confidence_rejection_counts_documents": dict(high_confidence_counts),
+        "high_confidence_rejection_counts_tokens": dict(high_confidence_tokens),
+        "high_confidence_reject_documents": high_confidence_document_count,
+        "high_confidence_reject_tokens": high_confidence_token_count,
+        "would_keep_after_high_confidence_only_documents": total_documents - high_confidence_document_count,
+        "would_keep_after_high_confidence_only_tokens": total_tokens - high_confidence_token_count,
+        "independent_review_counts": {"random_independent": len(independent_random), "repetition_rejects": len(repetition_candidates), "accepted_commercial_suspects": len(accepted_commercial)},
         "near_duplicate_candidates_in_sample": len(near_pairs),
         "near_duplicate_candidates_full_fingerprint": len(full_near_pairs),
         "seed": seed,

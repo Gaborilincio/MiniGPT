@@ -48,6 +48,7 @@ python src/prepare_pretraining_data.py write --limit 10000
 python src/train_tokenizer_v2.py
 python src/tokenize_corpus.py --input data/pretraining/fineweb2_train.jsonl --output data/pretraining/train.bin
 python src/tokenize_corpus.py --input data/pretraining/fineweb2_val.jsonl --output data/pretraining/val.bin
+python src/convert_pretrain_checkpoint.py  # después de crear last.pt
 
 # 3. Smoke test y benchmark de 100 pasos (no inicia una corrida larga)
 python src/pretrain.py --config configs/pretrain_100m.yaml --steps 2
@@ -63,6 +64,9 @@ python src/sft_train.py --config configs/sft_100m.yaml --pretrained checkpoints/
 # 6. Evaluación y chat
 python src/evaluate_chat.py --checkpoint checkpoints/sft_100m/best.pt --output outputs/eval_sft.jsonl
 python src/chat.py --checkpoint checkpoints/sft_100m/best.pt
+
+# Generar desde el checkpoint preentrenado convertido
+python src/generate.py --checkpoint checkpoints/pretrain_100m/inference.pt --prompt "La inteligencia artificial" --tokens 80 --temperature 0.8 --top-k 40
 ```
 
 El benchmark de 100 pasos debe usarse para decidir el número de tokens y pasos

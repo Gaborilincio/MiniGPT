@@ -4,7 +4,12 @@ from pathlib import Path
 import torch
 from tokenizers import Tokenizer
 
-from model import MiniGPT
+try:
+    from .model import MiniGPT
+    from .model_factory import build_model
+except ImportError:
+    from model import MiniGPT
+    from model_factory import build_model
 
 
 def main():
@@ -25,26 +30,34 @@ def main():
             "Falta checkpoints/best.pt. Ejecuta primero src/train.py"
         )
 
-    dispositivo = "cuda" if torch.cuda.is_available() else "cpu"
-    tokenizer = Tokenizer.from_file("tokenizer/tokenizer.json")
     checkpoint = torch.load(ruta, map_location="cpu", weights_only=True)
+    es_pretrain = checkpoint.get("checkpoint_type") == "pretrain_100m_inference"
+    dispositivo = "cuda" if torch.cuda.is_available() else "cpu"
 
-    if checkpoint["vocab_size"] != tokenizer.get_vocab_size():
-        raise ValueError("El tokenizador no coincide con el checkpoint")
+    if es_pretrain:
+        tokenizer = Tokenizer.from_file(checkpoint["tokenizer"])
+        modelo = build_model(checkpoint["model_config"]).to(dispositivo)
+        state_dict = checkpoint["model"]
+    else:
+        tokenizer = Tokenizer.from_file("tokenizer/tokenizer.json")
+        if checkpoint["vocab_size"] != tokenizer.get_vocab_size():
+            raise ValueError("El tokenizador no coincide con el checkpoint")
+        modelo = MiniGPT(
+            vocab_size=checkpoint["vocab_size"],
+            contexto=checkpoint["contexto"],
+        ).to(dispositivo)
+        state_dict = checkpoint["modelo"]
 
-    modelo = MiniGPT(
-        vocab_size=checkpoint["vocab_size"],
-        contexto=checkpoint["contexto"],
-    ).to(dispositivo)
-
-    modelo.load_state_dict(checkpoint["modelo"])
+    modelo.load_state_dict(state_dict)
     modelo.eval()
 
     ids = tokenizer.encode(args.prompt).ids
     if not ids:
         raise ValueError("El prompt no produjo tokens")
 
-    fin_cuento = tokenizer.token_to_id("<|endoftext|>")
+    fin_cuento = tokenizer.token_to_id("<|eot|>")
+    if fin_cuento is None:
+        fin_cuento = tokenizer.token_to_id("<|endoftext|>")
 
     with torch.inference_mode():
         for _ in range(args.tokens):

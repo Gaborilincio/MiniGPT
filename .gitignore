@@ -8,5 +8,6 @@ tokenizer/tokenizer.json
 tokenizer/tokenizer_v2.json
 data/pretraining/*
 data/pretraining_next/*
+data/pretraining_next_clean_audit/*
 data/sft/*
 !outputs/samples.txt

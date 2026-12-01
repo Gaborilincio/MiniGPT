@@ -10,6 +10,7 @@ from src.model import MiniGPT
 from src.model_factory import build_model, count_parameters
 from src.prepare_pretraining_data import stable_bucket
 from src.prepare_pretraining_next import rejection_reason
+from src.audit_clean_pretraining_next import classify
 from src.pretrain import scheduled_learning_rate
 from src.sft_dataset import SFTDataset
 
@@ -65,6 +66,14 @@ class V2Tests(unittest.TestCase):
         self.assertLess(scheduled_learning_rate(config, 1), scheduled_learning_rate(config, 2))
         self.assertGreater(scheduled_learning_rate(config, 2), scheduled_learning_rate(config, 10))
         self.assertEqual(scheduled_learning_rate(config, 20), 1e-5)
+
+    def test_clean_audit_keeps_informative_article_with_product_mention(self):
+        text = "Según un estudio, el precio del producto bajó este año. La investigación analiza sus causas, sus efectos sociales y la evolución del mercado durante una década."
+        self.assertNotIn("pure_commercial_page", {item["rule"] for item in classify({"text": text, "url": "https://example.org/articulo"})})
+
+    def test_clean_audit_rejects_explicit_product_landing_page(self):
+        text = "Comprar producto con descuento. Precio 20 euros. Añadir al carrito. Envío gratis y oferta limitada."
+        self.assertIn("pure_commercial_page", {item["rule"] for item in classify({"text": text, "url": "https://example.org/productos/item"})})
 
 
 if __name__ == "__main__":

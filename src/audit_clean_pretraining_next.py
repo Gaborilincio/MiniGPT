@@ -180,6 +180,7 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
             "line": row["_line"],
             "url": row.get("url"),
             "tokens": row["_audit_tokens"],
+            "characters": len(str(row.get("text", ""))),
             "decision": "reject_candidate" if row["_audit_reasons"] else "accept_candidate",
             "rules": [item["rule"] for item in row["_audit_reasons"]],
             "fragment": fragment(str(row.get("text", ""))),

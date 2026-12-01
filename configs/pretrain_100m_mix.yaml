@@ -1,0 +1,38 @@
+model:
+  vocab_size: 16384
+  contexto: 512
+  dimension: 768
+  capas: 12
+  cabezas: 12
+  dropout: 0.0
+
+data:
+  train_bins:
+    - data/pretraining_next_clean/train.bin
+    - data/wikipedia_es_stream/train.bin
+  val_bins:
+    - data/pretraining_next_clean/val.bin
+    - data/wikipedia_es_stream/val.bin
+  tokenizer: tokenizer/tokenizer_v2.json
+  block_size: 512
+  batch_size: 2
+  num_workers: 0
+  eval_windows: 256
+
+training:
+  seed: 42
+  steps: 10000
+  eval_every: 250
+  eval_batches: 256
+  grad_accum_steps: 16
+  learning_rate: 0.0001
+  warmup_steps: 200
+  decay_steps: 10000
+  min_lr_ratio: 0.1
+  weight_decay: 0.1
+  grad_clip: 1.0
+  amp: true
+  amp_dtype: float16
+  checkpoint_dir: checkpoints/pretrain_100m_mix
+  log_path: outputs/pretrain_100m_mix_metrics.jsonl
+  device: cuda

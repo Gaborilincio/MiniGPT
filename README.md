@@ -129,6 +129,11 @@ La ejecución completa conserva aproximadamente 400 MB por cada 100M tokens en
 `uint32`, más estadísticas y metadatos; el dump original de varios GB no se
 guarda localmente. Este paso no inicia entrenamiento.
 
+La auditoría y línea base de Wikipedia están en
+[`docs/wikipedia_mix_audit.md`](docs/wikipedia_mix_audit.md). La configuración
+preparada para mezclar Wikipedia y web, sin iniciar entrenamiento, es
+`configs/pretrain_100m_mix.yaml`.
+
 ## Resultados
 
 El tamaño del modelo, el vocabulario, las secuencias y los parámetros de

@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import yaml
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import ConcatDataset, DataLoader, Subset
 
 try:
     from .memmap_dataset import MemmapTokenDataset
@@ -103,10 +103,14 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
     device = get_device(training.get("device", "cuda"))
     amp_enabled = bool(training.get("amp", True) and device.type == "cuda")
 
-    train_data = MemmapTokenDataset(Path(data["train_bin"]), data["block_size"])
-    val_data = MemmapTokenDataset(Path(data["val_bin"]), data["block_size"])
+    train_paths = [Path(path) for path in (data["train_bins"] if "train_bins" in data else [data["train_bin"]])]
+    val_paths = [Path(path) for path in (data["val_bins"] if "val_bins" in data else [data["val_bin"]])]
+    train_parts = [MemmapTokenDataset(path, data["block_size"]) for path in train_paths]
+    val_parts = [MemmapTokenDataset(path, data["block_size"]) for path in val_paths]
+    train_data = train_parts[0] if len(train_parts) == 1 else ConcatDataset(train_parts)
+    train_token_capacity = sum(len(part.tokens) for part in train_parts)
     train_loader = DataLoader(train_data, batch_size=data["batch_size"], shuffle=True, num_workers=data.get("num_workers", 0), pin_memory=amp_enabled)
-    val_loader = representative_loader(val_data, data["batch_size"], data.get("eval_windows", training.get("eval_batches", 20)), data.get("num_workers", 0), amp_enabled)
+    val_loaders = [representative_loader(part, data["batch_size"], data.get("eval_windows", training.get("eval_batches", 20)), data.get("num_workers", 0), amp_enabled) for part in val_parts]
     model = build_model(model_config).to(device)
     print(f"Parámetros entrenables: {count_parameters(model):,}")
     optimizer = torch.optim.AdamW(model.parameters(), lr=training["learning_rate"], weight_decay=training["weight_decay"])
@@ -174,13 +178,17 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
             memory = torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0
             print(f"Paso {step}/{total_steps} | loss={loss_value:.4f} | tokens/s={tokens_per_second:.1f} | GPU GiB={memory:.2f}")
         if step % training["eval_every"] == 0 or step == total_steps:
-            validation = evaluate(model, val_loader, device, amp_enabled, training["eval_batches"], return_details=True)
-            val_loss = validation["loss"]
+            validations = {
+                name: evaluate(model, loader, device, amp_enabled, training["eval_batches"], return_details=True)
+                for name, loader in zip(("web", "wikipedia") if len(val_loaders) == 2 else ("validation",), val_loaders)
+            }
+            val_loss = float(np.mean([result["loss"] for result in validations.values()]))
+            validation = {"batch_losses": [loss for result in validations.values() for loss in result["batch_losses"]], "batch_count": sum(result["batch_count"] for result in validations.values())}
             elapsed = now - started
-            metrics = {"step": step, "tokens_processed": tokens_processed, "run_tokens_processed": run_tokens_processed, "corpus_passes": run_tokens_processed / len(train_data.tokens), "train_loss": loss_value, "val_loss": val_loss, "val_batch_losses": validation["batch_losses"], "val_batch_count": validation["batch_count"], "tokens_per_second": run_tokens_processed / max(elapsed, 1e-6), "learning_rate": learning_rate, "gpu_memory_gib": torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0}
+            metrics = {"step": step, "tokens_processed": tokens_processed, "run_tokens_processed": run_tokens_processed, "corpus_passes": run_tokens_processed / train_token_capacity, "train_loss": loss_value, "val_loss": val_loss, "val_losses": {name: result["loss"] for name, result in validations.items()}, "val_batch_losses": validation["batch_losses"], "val_batch_count": validation["batch_count"], "tokens_per_second": run_tokens_processed / max(elapsed, 1e-6), "learning_rate": learning_rate, "gpu_memory_gib": torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0}
             with log_path.open("a", encoding="utf-8") as log:
                 log.write(json.dumps(metrics) + "\n")
-            print(f"Validación: loss={val_loss:.10f} batches={validation['batch_count']} min={min(validation['batch_losses']):.6f} max={max(validation['batch_losses']):.6f} lr={learning_rate:.8f}")
+            print(f"Validación: loss={val_loss:.10f} separadas={metrics['val_losses']} batches={validation['batch_count']} lr={learning_rate:.8f}")
             if val_loss < best_val:
                 best_val = val_loss
                 save_checkpoint(output_dir / "best.pt", model, optimizer, scaler, step, tokens_processed, run_tokens_processed, best_val, config)

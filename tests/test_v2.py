@@ -11,6 +11,7 @@ from src.model_factory import build_model, count_parameters
 from src.prepare_pretraining_data import stable_bucket
 from src.prepare_pretraining_next import rejection_reason
 from src.audit_clean_pretraining_next import classify
+from src.prepare_wikipedia_es_stream import clean_wikitext, stable_split
 from src.pretrain import scheduled_learning_rate
 from src.sft_dataset import SFTDataset
 
@@ -74,6 +75,12 @@ class V2Tests(unittest.TestCase):
     def test_clean_audit_rejects_explicit_product_landing_page(self):
         text = "Comprar producto con descuento. Precio 20 euros. Añadir al carrito. Envío gratis y oferta limitada."
         self.assertIn("pure_commercial_page", {item["rule"] for item in classify({"text": text, "url": "https://example.org/productos/item"})})
+
+    def test_wikipedia_stream_cleaner_removes_markup_but_keeps_article_text(self):
+        cleaned = clean_wikitext("{{Ficha|dato=1}} '''Título''' [[Enlace|visible]] <ref>fuente</ref> Texto útil.")
+        self.assertEqual(cleaned, "Título visible Texto útil.")
+        self.assertEqual(stable_split("00000000", 20), "val")
+        self.assertEqual(stable_split("ffffffff", 20), "train")
 
 
 if __name__ == "__main__":

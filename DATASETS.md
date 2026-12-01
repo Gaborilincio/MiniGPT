@@ -31,3 +31,14 @@ redistribución o uso comercial.
 
 La revisión automática comprueba formato, duplicados y muestras, no garantiza
 veracidad factual, ausencia de sesgos ni seguridad perfecta del contenido.
+
+## Wikipedia en español
+
+- Dump oficial: [eswiki latest](https://dumps.wikimedia.org/eswiki/latest/)
+- Archivo de artículos: `eswiki-latest-pages-articles.xml.bz2`.
+- El archivo observado ronda 5,25 GB comprimido; el pipeline lo lee por
+  streaming y no lo guarda en disco.
+- Licencia del contenido: CC BY-SA 3.0 y GFDL, según las condiciones de
+  Wikimedia; conservar atribución y revisar términos antes de redistribuir.
+- El procesador genera binarios `uint32` con el tokenizer v2, separando train y
+  validation por hash estable.

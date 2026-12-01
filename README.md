@@ -108,6 +108,27 @@ La ejecución actual produjo 130.819 documentos y 98.204.603 tokens de train;
 la validación se copió sin cambios y contiene 2.250.222 tokens. Todavía no se
 ha iniciado entrenamiento con esta copia.
 
+## Wikipedia en español por streaming
+
+El dump español se puede procesar sin guardar el XML/BZ2 original. El parser
+lee la URL comprimida página a página, limpia wikitexto y conserva solo los
+binarios tokenizados:
+
+```powershell
+# Prueba pequeña: no escribe el dump ni archivos del corpus
+python src/prepare_wikipedia_es_stream.py --preview 3
+
+# Procesamiento completo: objetivo inicial de 100M tokens
+python src/prepare_wikipedia_es_stream.py `
+  --target-train-tokens 100000000 `
+  --output-dir data/wikipedia_es_stream `
+  --tokenizer tokenizer/tokenizer_v2.json
+```
+
+La ejecución completa conserva aproximadamente 400 MB por cada 100M tokens en
+`uint32`, más estadísticas y metadatos; el dump original de varios GB no se
+guarda localmente. Este paso no inicia entrenamiento.
+
 ## Resultados
 
 El tamaño del modelo, el vocabulario, las secuencias y los parámetros de

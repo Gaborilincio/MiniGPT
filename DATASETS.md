@@ -1,0 +1,33 @@
+# Procedencia y revisión de datos
+
+## Preentrenamiento: FineWeb2
+
+- Repositorio: [HuggingFaceFW/fineweb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2)
+- Configuración usada: `spa_Latn`; split remoto: `train`.
+- Campos observados: `text`, `id`, `url`, `date`, `language_score`, `token_count`
+  y metadatos de Common Crawl.
+- Licencia declarada: ODC-By.
+- Acceso: `datasets.load_dataset(..., streaming=True)`; el proyecto primero
+  permite `sample` y solo después `write`.
+- El pipeline normaliza espacios, descarta textos muy cortos, elimina
+  duplicados por SHA-256, separa por hash estable y guarda estadísticas.
+
+La licencia del dataset no convierte automáticamente cada documento de la web
+en libre de derechos. Revisa la procedencia y condiciones de uso antes de una
+redistribución o uso comercial.
+
+## Ajuste conversacional: SFT-General-Spanish-50K
+
+- Repositorio: [OysterCoreAI/SFT-General-Spanish-50K](https://huggingface.co/datasets/OysterCoreAI/SFT-General-Spanish-50K)
+- Registros: 50.413; splits declarados: `train` (48.4k), `validation` (1.01k)
+  y `test` (1.01k).
+- Campos: `id`, `messages` y `metadata`; cada conversación contiene roles
+  explícitos `system`, `user` y `assistant`.
+- Licencia declarada: CC BY 4.0.
+- La tarjeta declara contenido editorial sintético original y no scraping; el
+  pipeline valida esa estructura, deduplica y conserva los tres splits.
+
+## Limitaciones
+
+La revisión automática comprueba formato, duplicados y muestras, no garantiza
+veracidad factual, ausencia de sesgos ni seguridad perfecta del contenido.

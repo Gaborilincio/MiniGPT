@@ -1,0 +1,32 @@
+model:
+  vocab_size: 16384
+  contexto: 512
+  dimension: 768
+  capas: 12
+  cabezas: 12
+  dropout: 0.0
+
+data:
+  train_jsonl: data/pretraining/fineweb2_train.jsonl
+  val_jsonl: data/pretraining/fineweb2_val.jsonl
+  tokenizer: tokenizer/tokenizer_v2.json
+  train_bin: data/pretraining/train.bin
+  val_bin: data/pretraining/val.bin
+  block_size: 512
+  batch_size: 2
+  num_workers: 0
+
+training:
+  seed: 42
+  steps: 100
+  eval_every: 50
+  eval_batches: 20
+  grad_accum_steps: 16
+  learning_rate: 0.0003
+  weight_decay: 0.1
+  grad_clip: 1.0
+  amp: true
+  amp_dtype: float16
+  checkpoint_dir: checkpoints/pretrain_100m
+  log_path: outputs/pretrain_100m_metrics.jsonl
+  device: cuda

@@ -1,87 +1,177 @@
-"""Entrena y valida el mini GPT."""
-
-from __future__ import annotations
-
 import argparse
-import random
+from itertools import islice
 from pathlib import Path
 
 import torch
-import yaml
-from torch import nn
+from tokenizers import Tokenizer
 from torch.utils.data import DataLoader
 
-try:
-    from .dataset import CausalTextDataset
-    from .model import GPTConfig, MiniGPT
-except ImportError:  # Permite ejecutar `python src/train.py` desde la raíz.
-    from dataset import CausalTextDataset
-    from model import GPTConfig, MiniGPT
+from dataset import CuentosDataset
+from model import MiniGPT
+
+CONTEXTO = 512
+CHECKPOINTS = Path("checkpoints/v2_contexto512")
+CHECKPOINTS.mkdir(exist_ok=True)
 
 
-def _device(value: str) -> torch.device:
-    if value == "auto":
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    return torch.device(value)
+def evaluar(modelo, cargador, dispositivo, usar_amp):
+    modelo.eval()
+    perdidas = []
 
-
-def evaluate(model: MiniGPT, loader: DataLoader, device: torch.device, batches: int) -> float:
-    model.eval()
-    losses = []
     with torch.no_grad():
-        for index, (inputs, targets) in enumerate(loader):
-            if index >= batches:
-                break
-            logits = model(inputs.to(device))
-            losses.append(nn.functional.cross_entropy(logits.flatten(0, 1), targets.to(device).flatten()).item())
-    model.train()
-    return sum(losses) / len(losses) if losses else float("inf")
+        for x, y in islice(cargador, 20):
+            x = x.to(dispositivo, non_blocking=usar_amp)
+            y = y.to(dispositivo, non_blocking=usar_amp)
+
+            with torch.autocast("cuda", enabled=usar_amp):
+                _, loss = modelo(x, y)
+
+            perdidas.append(loss.item())
+
+    modelo.train()
+    return sum(perdidas) / len(perdidas)
 
 
-def train(config_path: Path) -> Path:
-    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    seed = config["training"]["seed"]
-    random.seed(seed)
-    torch.manual_seed(seed)
+def guardar(ruta, modelo, optimizador, escalador, paso, mejor_val, vocab_size):
+    checkpoint = {
+        "modelo": modelo.state_dict(),
+        "optimizador": optimizador.state_dict(),
+        "escalador": escalador.state_dict(),
+        "paso": paso,
+        "mejor_val": mejor_val,
+        "vocab_size": vocab_size,
+        "contexto": CONTEXTO,
+    }
 
-    data_config = config["data"]
-    model_config = config["model"]
-    train_data = CausalTextDataset(Path(data_config["train_path"]), Path(data_config["tokenizer_path"]), model_config["block_size"])
-    val_data = CausalTextDataset(Path(data_config["val_path"]), Path(data_config["tokenizer_path"]), model_config["block_size"])
-    loader_args = {"batch_size": data_config["batch_size"], "num_workers": data_config.get("num_workers", 0), "shuffle": True}
-    train_loader = DataLoader(train_data, **loader_args)
-    val_loader = DataLoader(val_data, **loader_args)
-
-    gpt_config = GPTConfig(**{**model_config, "vocab_size": train_data.vocab_size})
-    device = _device(config["training"].get("device", "auto"))
-    model = MiniGPT(gpt_config).to(device)
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=config["training"]["learning_rate"],
-        weight_decay=config["training"]["weight_decay"],
-    )
-    checkpoint_dir = Path(config["training"]["checkpoint_dir"])
-    checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = checkpoint_dir / "latest.pt"
-
-    for epoch in range(config["training"]["epochs"]):
-        for inputs, targets in train_loader:
-            inputs, targets = inputs.to(device), targets.to(device)
-            loss = nn.functional.cross_entropy(model(inputs).flatten(0, 1), targets.flatten())
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            optimizer.step()
-        val_loss = evaluate(model, val_loader, device, config["training"]["eval_batches"])
-        print(f"epoch={epoch + 1} train_loss={loss.item():.4f} val_loss={val_loss:.4f}")
-        torch.save({"model": model.state_dict(), "config": gpt_config.__dict__, "val_loss": val_loss}, checkpoint_path)
-    return checkpoint_path
+    temporal = ruta.with_suffix(".tmp")
+    torch.save(checkpoint, temporal)
+    temporal.replace(ruta)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("config.yaml"))
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--steps", type=int, default=1200)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--eval-every", type=int, default=100)
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
-    print(f"Checkpoint guardado en {train(args.config)}")
+
+    if args.steps < 1 or args.batch_size < 1 or args.eval_every < 1:
+        parser.error("steps, batch-size y eval-every deben ser mayores que cero")
+
+    usar_amp = torch.cuda.is_available()
+    dispositivo = torch.device("cuda" if usar_amp else "cpu")
+    print(f"Dispositivo: {dispositivo}")
+
+    tokenizer = Tokenizer.from_file("tokenizer/tokenizer.json")
+    vocab_size = tokenizer.get_vocab_size()
+
+    train_data = CuentosDataset("data/processed/train.jsonl", CONTEXTO)
+    val_data = CuentosDataset("data/processed/val.jsonl", CONTEXTO)
+
+    if len(train_data) == 0 or len(val_data) == 0:
+        raise ValueError("No hay suficientes tokens para crear secuencias")
+
+    print(f"Secuencias: entrenamiento={len(train_data)}, validación={len(val_data)}")
+
+    train_loader = DataLoader(
+        train_data,
+        batch_size=args.batch_size,
+        shuffle=True,
+        num_workers=0,
+        pin_memory=usar_amp,
+    )
+    val_loader = DataLoader(
+        val_data,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=0,
+        pin_memory=usar_amp,
+    )
+
+    modelo = MiniGPT(vocab_size=vocab_size, contexto=CONTEXTO).to(dispositivo)
+    optimizador = torch.optim.AdamW(
+        modelo.parameters(),
+        lr=3e-4,
+        weight_decay=0.1,
+    )
+    escalador = torch.amp.GradScaler("cuda", enabled=usar_amp)
+
+    paso_inicial = 0
+    mejor_val = float("inf")
+
+    if args.resume:
+        ruta = CHECKPOINTS / "last.pt"
+        if not ruta.exists():
+            raise FileNotFoundError(f"No existe {ruta} para reanudar")
+
+        checkpoint = torch.load(ruta, map_location="cpu", weights_only=True)
+
+        if checkpoint["vocab_size"] != vocab_size:
+            raise ValueError("El vocabulario cambió desde el checkpoint")
+
+        modelo.load_state_dict(checkpoint["modelo"])
+        optimizador.load_state_dict(checkpoint["optimizador"])
+        escalador.load_state_dict(checkpoint["escalador"])
+        paso_inicial = checkpoint["paso"]
+        mejor_val = checkpoint["mejor_val"]
+        print(f"Reanudando desde el paso {paso_inicial}")
+
+    modelo.train()
+    iterador = iter(train_loader)
+
+    for paso in range(paso_inicial + 1, args.steps + 1):
+        try:
+            x, y = next(iterador)
+        except StopIteration:
+            iterador = iter(train_loader)
+            x, y = next(iterador)
+
+        x = x.to(dispositivo, non_blocking=usar_amp)
+        y = y.to(dispositivo, non_blocking=usar_amp)
+
+        optimizador.zero_grad(set_to_none=True)
+
+        with torch.autocast("cuda", enabled=usar_amp):
+            _, loss = modelo(x, y)
+
+        escalador.scale(loss).backward()
+        escalador.unscale_(optimizador)
+        torch.nn.utils.clip_grad_norm_(modelo.parameters(), max_norm=1.0)
+        escalador.step(optimizador)
+        escalador.update()
+
+        if paso == 1 or paso % 25 == 0:
+            print(f"Paso {paso}/{args.steps} | train loss: {loss.item():.4f}")
+
+        if paso % args.eval_every == 0 or paso == args.steps:
+            val_loss = evaluar(modelo, val_loader, dispositivo, usar_amp)
+            print(f"Paso {paso} | val loss: {val_loss:.4f}")
+
+            if val_loss < mejor_val:
+                mejor_val = val_loss
+                guardar(
+                    CHECKPOINTS / "best.pt",
+                    modelo,
+                    optimizador,
+                    escalador,
+                    paso,
+                    mejor_val,
+                    vocab_size,
+                )
+                print("Guardado: checkpoints/best.pt")
+
+            guardar(
+                CHECKPOINTS / "last.pt",
+                modelo,
+                optimizador,
+                escalador,
+                paso,
+                mejor_val,
+                vocab_size,
+            )
+
+    print("Entrenamiento terminado.")
 
 
 if __name__ == "__main__":

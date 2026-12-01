@@ -1,0 +1,173 @@
+"""Preentrenamiento desde cero del modelo v2 de ~98M de parámetros."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import yaml
+from torch.utils.data import DataLoader
+
+try:
+    from .memmap_dataset import MemmapTokenDataset
+    from .model_factory import build_model, count_parameters
+except ImportError:
+    from memmap_dataset import MemmapTokenDataset
+    from model_factory import build_model, count_parameters
+
+
+def get_device(value: str) -> torch.device:
+    if value == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("La configuración pide CUDA, pero torch.cuda.is_available() es False")
+    return torch.device("cuda" if value == "cuda" else "cpu")
+
+
+def make_scaler(enabled: bool):
+    return torch.amp.GradScaler("cuda", enabled=enabled)
+
+
+def evaluate(model, loader, device, amp_enabled, batches) -> float:
+    model.eval()
+    losses = []
+    with torch.inference_mode():
+        for index, (inputs, targets) in enumerate(loader):
+            if index >= batches:
+                break
+            with torch.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
+                _, loss = model(inputs.to(device), targets.to(device))
+            losses.append(loss.item())
+    model.train()
+    return float(np.mean(losses)) if losses else float("inf")
+
+
+def save_checkpoint(path, model, optimizer, scaler, step, tokens, best_val, config):
+    payload = {
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "scaler": scaler.state_dict(),
+        "step": step,
+        "tokens_processed": tokens,
+        "best_val_loss": best_val,
+        "config": config,
+        "python_rng": random.getstate(),
+        "numpy_rng": np.random.get_state(),
+        "torch_rng": torch.get_rng_state(),
+    }
+    if torch.cuda.is_available():
+        payload["cuda_rng"] = torch.cuda.get_rng_state_all()
+    temporary = path.with_suffix(".tmp")
+    torch.save(payload, temporary)
+    temporary.replace(path)
+
+
+def train(config_path: Path, steps_override: int | None = None, resume: bool = False) -> Path:
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    training = config["training"]
+    data = config["data"]
+    model_config = config["model"]
+    seed = training["seed"]
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    device = get_device(training.get("device", "cuda"))
+    amp_enabled = bool(training.get("amp", True) and device.type == "cuda")
+
+    train_data = MemmapTokenDataset(Path(data["train_bin"]), data["block_size"])
+    val_data = MemmapTokenDataset(Path(data["val_bin"]), data["block_size"])
+    train_loader = DataLoader(train_data, batch_size=data["batch_size"], shuffle=True, num_workers=data.get("num_workers", 0), pin_memory=amp_enabled)
+    val_loader = DataLoader(val_data, batch_size=data["batch_size"], shuffle=False, num_workers=data.get("num_workers", 0), pin_memory=amp_enabled)
+    model = build_model(model_config).to(device)
+    print(f"Parámetros entrenables: {count_parameters(model):,}")
+    optimizer = torch.optim.AdamW(model.parameters(), lr=training["learning_rate"], weight_decay=training["weight_decay"])
+    scaler = make_scaler(amp_enabled)
+    output_dir = Path(training["checkpoint_dir"])
+    output_dir.mkdir(parents=True, exist_ok=True)
+    log_path = Path(training["log_path"])
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    start_step, tokens_processed, best_val = 0, 0, float("inf")
+
+    if resume:
+        checkpoint_path = output_dir / "last.pt"
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(f"No existe {checkpoint_path}")
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        if checkpoint["config"]["model"] != config["model"]:
+            raise ValueError("La configuración del modelo no coincide con el checkpoint")
+        model.load_state_dict(checkpoint["model"])
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        scaler.load_state_dict(checkpoint["scaler"])
+        start_step = checkpoint["step"]
+        tokens_processed = checkpoint["tokens_processed"]
+        best_val = checkpoint["best_val_loss"]
+        random.setstate(checkpoint["python_rng"])
+        np.random.set_state(checkpoint["numpy_rng"])
+        torch.set_rng_state(checkpoint["torch_rng"])
+        if torch.cuda.is_available() and "cuda_rng" in checkpoint:
+            torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
+        print(f"Reanudando en paso {start_step}, tokens={tokens_processed:,}")
+
+    total_steps = steps_override or training["steps"]
+    accumulation = training["grad_accum_steps"]
+    iterator = iter(train_loader)
+    optimizer.zero_grad(set_to_none=True)
+    model.train()
+    started = time.perf_counter()
+    last_log = started
+    for step in range(start_step + 1, total_steps + 1):
+        loss_value = 0.0
+        for _ in range(accumulation):
+            try:
+                inputs, targets = next(iterator)
+            except StopIteration:
+                iterator = iter(train_loader)
+                inputs, targets = next(iterator)
+            inputs, targets = inputs.to(device, non_blocking=amp_enabled), targets.to(device, non_blocking=amp_enabled)
+            with torch.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
+                _, loss = model(inputs, targets)
+                loss = loss / accumulation
+            scaler.scale(loss).backward()
+            loss_value += loss.item()
+            tokens_processed += inputs.numel()
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), training["grad_clip"])
+        scaler.step(optimizer)
+        scaler.update()
+        now = time.perf_counter()
+        if step == 1 or step % 25 == 0 or step == total_steps:
+            tokens_per_second = tokens_processed / max(now - started, 1e-6)
+            memory = torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0
+            print(f"Paso {step}/{total_steps} | loss={loss_value:.4f} | tokens/s={tokens_per_second:.1f} | GPU GiB={memory:.2f}")
+        if step % training["eval_every"] == 0 or step == total_steps:
+            val_loss = evaluate(model, val_loader, device, amp_enabled, training["eval_batches"])
+            elapsed = now - started
+            metrics = {"step": step, "tokens_processed": tokens_processed, "train_loss": loss_value, "val_loss": val_loss, "tokens_per_second": tokens_processed / max(elapsed, 1e-6), "gpu_memory_gib": torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0}
+            with log_path.open("a", encoding="utf-8") as log:
+                log.write(json.dumps(metrics) + "\n")
+            print(f"Validación: loss={val_loss:.4f}")
+            if val_loss < best_val:
+                best_val = val_loss
+                save_checkpoint(output_dir / "best.pt", model, optimizer, scaler, step, tokens_processed, best_val, config)
+            save_checkpoint(output_dir / "last.pt", model, optimizer, scaler, step, tokens_processed, best_val, config)
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats()
+    return output_dir / "last.pt"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("configs/pretrain_100m.yaml"))
+    parser.add_argument("--steps", type=int)
+    parser.add_argument("--resume", action="store_true")
+    args = parser.parse_args()
+    if args.steps is not None and args.steps < 1:
+        parser.error("--steps debe ser positivo")
+    print(f"Checkpoint final: {train(args.config, args.steps, args.resume)}")
+
+
+if __name__ == "__main__":
+    main()

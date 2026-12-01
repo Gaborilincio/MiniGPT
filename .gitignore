@@ -5,4 +5,7 @@ checkpoints/*
 data/processed/*
 outputs/*
 tokenizer/tokenizer.json
+tokenizer/tokenizer_v2.json
+data/pretraining/*
+data/sft/*
 !outputs/samples.txt

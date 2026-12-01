@@ -32,6 +32,47 @@ python src/generate.py --config config.yaml --prompt "Había una vez"
 Los cuentos limpios quedan en `data/processed/train.txt` y `val.txt`, los
 pesos en `checkpoints/` y las muestras en `outputs/samples.txt`.
 
+## Línea conversacional v2 (desde cero)
+
+La línea nueva es paralela a la de cuentos y no sobrescribe sus checkpoints ni
+su tokenizer. Usa `configs/pretrain_100m.yaml`: 12 capas, dimensión 768, 12
+cabezas, contexto 512 y vocabulario BPE objetivo de 16.384 tokens. La
+arquitectura tiene 98.032.128 parámetros entrenables.
+
+```powershell
+# 1. Revisar ejemplos antes de descargar la muestra
+python src/prepare_pretraining_data.py sample --limit 5
+
+# 2. Guardar una muestra; no carga todos los documentos en RAM
+python src/prepare_pretraining_data.py write --limit 10000
+python src/train_tokenizer_v2.py
+python src/tokenize_corpus.py --input data/pretraining/fineweb2_train.jsonl --output data/pretraining/train.bin
+python src/tokenize_corpus.py --input data/pretraining/fineweb2_val.jsonl --output data/pretraining/val.bin
+
+# 3. Smoke test y benchmark de 100 pasos (no inicia una corrida larga)
+python src/pretrain.py --config configs/pretrain_100m.yaml --steps 2
+python src/pretrain.py --config configs/pretrain_100m.yaml --steps 100
+
+# 4. Preparar y revisar el dataset conversacional
+python src/prepare_sft_data.py --limit-per-split 1000 --preview 3
+
+# 5. Ajuste supervisado sobre un checkpoint preentrenado elegido
+python src/sft_train.py --config configs/sft_100m.yaml --pretrained checkpoints/pretrain_100m/best.pt --steps 2
+python src/sft_train.py --config configs/sft_100m.yaml --pretrained checkpoints/pretrain_100m/best.pt
+
+# 6. Evaluación y chat
+python src/evaluate_chat.py --checkpoint checkpoints/sft_100m/best.pt --output outputs/eval_sft.jsonl
+python src/chat.py --checkpoint checkpoints/sft_100m/best.pt
+```
+
+El benchmark de 100 pasos debe usarse para decidir el número de tokens y pasos
+de una corrida larga. El código registra pérdida, tokens procesados, tokens/s y
+memoria GPU en `outputs/*_metrics.jsonl`; `last.pt` permite reanudar con
+`--resume`. La pérdida no es una prueba de inteligencia general.
+
+La procedencia, licencia y limitaciones de los datasets están en
+[`DATASETS.md`](DATASETS.md).
+
 ## Resultados
 
 El tamaño del modelo, el vocabulario, las secuencias y los parámetros de

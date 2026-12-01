@@ -1,0 +1,30 @@
+model:
+  vocab_size: 16384
+  contexto: 512
+  dimension: 768
+  capas: 12
+  cabezas: 12
+  dropout: 0.0
+
+data:
+  train_jsonl: data/sft/train.jsonl
+  val_jsonl: data/sft/validation.jsonl
+  tokenizer: tokenizer/tokenizer_v2.json
+  block_size: 512
+  batch_size: 2
+  num_workers: 0
+
+training:
+  seed: 42
+  steps: 500
+  eval_every: 50
+  eval_batches: 20
+  grad_accum_steps: 16
+  learning_rate: 0.00005
+  weight_decay: 0.01
+  grad_clip: 1.0
+  amp: true
+  amp_dtype: float16
+  checkpoint_dir: checkpoints/sft_100m
+  log_path: outputs/sft_100m_metrics.jsonl
+  device: cuda

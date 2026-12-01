@@ -1,28 +1,36 @@
-"""Dataset de ventanas consecutivas para modelado causal."""
-
-from __future__ import annotations
-
+import json
 from pathlib import Path
 
 import torch
-from torch.utils.data import Dataset
 from tokenizers import Tokenizer
+from torch.utils.data import Dataset
 
 
-class CausalTextDataset(Dataset):
-    def __init__(self, text_path: Path, tokenizer_path: Path, block_size: int) -> None:
-        self.block_size = block_size
-        tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        text = text_path.read_text(encoding="utf-8")
-        encoded = tokenizer.encode(text).ids
-        if len(encoded) <= block_size:
-            raise ValueError(f"Se necesitan más de {block_size} tokens en {text_path}.")
-        self.tokens = torch.tensor(encoded, dtype=torch.long)
-        self.vocab_size = tokenizer.get_vocab_size()
+class CuentosDataset(Dataset):
+    def __init__(self, archivo_jsonl: str, contexto: int = 256):
+        self.contexto = contexto
+        tokenizer = Tokenizer.from_file("tokenizer/tokenizer.json")
+        fin_cuento = tokenizer.token_to_id("<|endoftext|>")
 
-    def __len__(self) -> int:
-        return len(self.tokens) - self.block_size
+        if fin_cuento is None:
+            raise ValueError("Falta <|endoftext|> en el tokenizador")
 
-    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
-        window = self.tokens[index : index + self.block_size + 1]
-        return window[:-1], window[1:]
+        ids = []
+        with Path(archivo_jsonl).open(encoding="utf-8") as archivo:
+            for linea in archivo:
+                cuento = json.loads(linea)["text"]
+                ids.extend(tokenizer.encode(cuento).ids)
+                ids.append(fin_cuento)
+
+        self.tokens = torch.tensor(ids, dtype=torch.long)
+
+    def __len__(self):
+        return max(0, (len(self.tokens) - 1) // self.contexto)
+
+    def __getitem__(self, indice):
+        inicio = indice * self.contexto
+        fragmento = self.tokens[inicio : inicio + self.contexto + 1]
+
+        x = fragmento[:-1]  # Tokens que recibe el modelo
+        y = fragmento[1:]  # Token siguiente que debe predecir
+        return x, y

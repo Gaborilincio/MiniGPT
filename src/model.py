@@ -1,72 +1,124 @@
-"""Arquitectura causal pequeña basada en Transformer."""
-
-from __future__ import annotations
-
-from dataclasses import dataclass
-
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 
-@dataclass
-class GPTConfig:
-    vocab_size: int
-    block_size: int
-    n_embd: int = 128
-    n_head: int = 4
-    n_layer: int = 4
-    dropout: float = 0.1
-
-
-class GPTBlock(nn.Module):
-    def __init__(self, config: GPTConfig) -> None:
+class AtencionCausal(nn.Module):
+    def __init__(self, dimension: int, cabezas: int, dropout: float):
         super().__init__()
-        self.norm1 = nn.LayerNorm(config.n_embd)
-        self.attention = nn.MultiheadAttention(
-            config.n_embd, config.n_head, dropout=config.dropout, batch_first=True
-        )
-        self.norm2 = nn.LayerNorm(config.n_embd)
-        self.feed_forward = nn.Sequential(
-            nn.Linear(config.n_embd, 4 * config.n_embd),
-            nn.GELU(),
-            nn.Linear(4 * config.n_embd, config.n_embd),
-            nn.Dropout(config.dropout),
+
+        if dimension % cabezas != 0:
+            raise ValueError("La dimensión debe ser divisible por las cabezas")
+
+        self.cabezas = cabezas
+        self.dropout = dropout
+        self.qkv = nn.Linear(dimension, 3 * dimension)
+        self.proyeccion = nn.Linear(dimension, dimension)
+        self.dropout_salida = nn.Dropout(dropout)
+
+    def forward(self, x):
+        batch, longitud, dimension = x.shape
+
+        # Separa las consultas (q), claves (k) y valores (v)
+        qkv = self.qkv(x)
+        qkv = qkv.view(batch, longitud, 3, self.cabezas, dimension // self.cabezas)
+        qkv = qkv.permute(2, 0, 3, 1, 4)
+        q, k, v = qkv.unbind(0)
+
+        atencion = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            is_causal=True,
+            dropout_p=self.dropout if self.training else 0.0,
         )
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        normalized = self.norm1(x)
-        attention, _ = self.attention(normalized, normalized, normalized, attn_mask=mask, need_weights=False)
-        return x + attention + self.feed_forward(self.norm2(x + attention))
+        atencion = atencion.transpose(1, 2).contiguous()
+        atencion = atencion.view(batch, longitud, dimension)
+
+        return self.dropout_salida(self.proyeccion(atencion))
+
+
+class BloqueTransformer(nn.Module):
+    def __init__(self, dimension: int, cabezas: int, dropout: float):
+        super().__init__()
+
+        self.norm_atencion = nn.LayerNorm(dimension)
+        self.atencion = AtencionCausal(dimension, cabezas, dropout)
+
+        self.norm_mlp = nn.LayerNorm(dimension)
+        self.mlp = nn.Sequential(
+            nn.Linear(dimension, 4 * dimension),
+            nn.GELU(),
+            nn.Linear(4 * dimension, dimension),
+            nn.Dropout(dropout),
+        )
+
+    def forward(self, x):
+        x = x + self.atencion(self.norm_atencion(x))
+        x = x + self.mlp(self.norm_mlp(x))
+        return x
 
 
 class MiniGPT(nn.Module):
-    def __init__(self, config: GPTConfig) -> None:
+    def __init__(
+        self,
+        vocab_size: int,
+        contexto: int = 256,
+        dimension: int = 256,
+        capas: int = 4,
+        cabezas: int = 4,
+        dropout: float = 0.1,
+    ):
         super().__init__()
-        self.config = config
-        self.token_embedding = nn.Embedding(config.vocab_size, config.n_embd)
-        self.position_embedding = nn.Embedding(config.block_size, config.n_embd)
-        self.blocks = nn.ModuleList(GPTBlock(config) for _ in range(config.n_layer))
-        self.norm = nn.LayerNorm(config.n_embd)
-        self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
-        self.lm_head.weight = self.token_embedding.weight
-        self.apply(self._init_weights)
+
+        self.contexto = contexto
+        self.token_embedding = nn.Embedding(vocab_size, dimension)
+        self.position_embedding = nn.Embedding(contexto, dimension)
+        self.dropout = nn.Dropout(dropout)
+
+        self.bloques = nn.Sequential(
+            *[BloqueTransformer(dimension, cabezas, dropout) for _ in range(capas)]
+        )
+
+        self.norm_final = nn.LayerNorm(dimension)
+        self.salida = nn.Linear(dimension, vocab_size, bias=False)
+
+        self.apply(self._inicializar_pesos)
+
+        # La entrada y la salida comparten la misma tabla de tokens.
+        self.salida.weight = self.token_embedding.weight
 
     @staticmethod
-    def _init_weights(module: nn.Module) -> None:
-        if isinstance(module, nn.Linear):
-            nn.init.normal_(module.weight, mean=0.0, std=0.02)
-            if module.bias is not None:
-                nn.init.zeros_(module.bias)
-        elif isinstance(module, nn.Embedding):
-            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+    def _inicializar_pesos(modulo):
+        if isinstance(modulo, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(modulo.weight, mean=0.0, std=0.02)
+            if isinstance(modulo, nn.Linear) and modulo.bias is not None:
+                nn.init.zeros_(modulo.bias)
 
-    def forward(self, tokens: torch.Tensor) -> torch.Tensor:
-        _, length = tokens.shape
-        if length > self.config.block_size:
-            raise ValueError("La secuencia supera block_size.")
-        positions = torch.arange(length, device=tokens.device)
-        x = self.token_embedding(tokens) + self.position_embedding(positions)
-        mask = torch.triu(torch.ones(length, length, device=tokens.device, dtype=torch.bool), diagonal=1)
-        for block in self.blocks:
-            x = block(x, mask)
-        return self.lm_head(self.norm(x))
+    def forward(self, idx, targets=None):
+        batch, longitud = idx.shape
+
+        if longitud > self.contexto:
+            raise ValueError(
+                f"Recibí {longitud} tokens, pero el máximo es {self.contexto}"
+            )
+
+        posiciones = torch.arange(longitud, device=idx.device)
+
+        x = self.token_embedding(idx)
+        x = x + self.position_embedding(posiciones)
+        x = self.dropout(x)
+
+        x = self.bloques(x)
+        x = self.norm_final(x)
+        logits = self.salida(x)
+
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(
+                logits.reshape(-1, logits.size(-1)),
+                targets.reshape(-1),
+            )
+
+        return logits, loss

@@ -1,4 +1,6 @@
-torch>=2.2
+torch>=2.14.1
 tokenizers>=0.19
 PyYAML>=6.0
 tqdm>=4.66
+numpy>=1.25
+datasets>=5.2,<6

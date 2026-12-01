@@ -1,0 +1,1 @@
+"""Componentes del mini GPT."""

@@ -145,6 +145,21 @@ python src/pretrain.py `
 
 Este comando no se ha ejecutado.
 
+Para continuar en **FP32 puro** durante 5.000 pasos nuevos desde el mejor
+checkpoint mixto:
+
+```powershell
+python src/pretrain.py `
+  --config configs/pretrain_100m_mix_fp32.yaml `
+  --steps 15250 `
+  --resume-from checkpoints/pretrain_100m_mix/best.pt `
+  --reset-optimizer
+```
+
+`--reset-optimizer` conserva los pesos, pero descarta el optimizador y el
+GradScaler inválido de la corrida anterior. Los nuevos checkpoints se guardan
+en `checkpoints/pretrain_100m_mix_fp32/`.
+
 ## Resultados
 
 El tamaño del modelo, el vocabulario, las secuencias y los parámetros de

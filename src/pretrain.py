@@ -91,7 +91,7 @@ def save_checkpoint(path, model, optimizer, scaler, step, tokens, run_tokens, be
     temporary.replace(path)
 
 
-def train(config_path: Path, steps_override: int | None = None, resume: bool = False) -> Path:
+def train(config_path: Path, steps_override: int | None = None, resume: bool = False, reset_optimizer: bool = False) -> Path:
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     training = config["training"]
     data = config["data"]
@@ -129,8 +129,9 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
         if checkpoint["config"]["model"] != config["model"]:
             raise ValueError("La configuración del modelo no coincide con el checkpoint")
         model.load_state_dict(checkpoint["model"])
-        optimizer.load_state_dict(checkpoint["optimizer"])
-        scaler.load_state_dict(checkpoint["scaler"])
+        if not reset_optimizer:
+            optimizer.load_state_dict(checkpoint["optimizer"])
+            scaler.load_state_dict(checkpoint["scaler"])
         start_step = checkpoint["step"]
         tokens_processed = checkpoint["tokens_processed"]
         run_tokens_processed = checkpoint.get("run_tokens_processed", 0)
@@ -140,7 +141,10 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
         torch.set_rng_state(checkpoint["torch_rng"])
         if torch.cuda.is_available() and "cuda_rng" in checkpoint:
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
-        print(f"Reanudando en paso {start_step}, tokens={tokens_processed:,}")
+        message = f"Reanudando en paso {start_step}, tokens={tokens_processed:,}"
+        if reset_optimizer:
+            message += "; optimizador/scaler reiniciados"
+        print(message)
 
     total_steps = steps_override or training["steps"]
     accumulation = training["grad_accum_steps"]
@@ -204,11 +208,12 @@ def main() -> None:
     parser.add_argument("--steps", type=int)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--resume-from", type=Path)
+    parser.add_argument("--reset-optimizer", action="store_true")
     args = parser.parse_args()
     if args.steps is not None and args.steps < 1:
         parser.error("--steps debe ser positivo")
     resume = args.resume_from if args.resume_from else args.resume
-    print(f"Checkpoint final: {train(args.config, args.steps, resume)}")
+    print(f"Checkpoint final: {train(args.config, args.steps, resume, args.reset_optimizer)}")
 
 
 if __name__ == "__main__":

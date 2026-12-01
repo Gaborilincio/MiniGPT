@@ -42,7 +42,8 @@ La continuación usa:
 - `best.pt` y `last.pt` en una carpeta nueva.
 
 El LR se registra en cada evaluación y `tokens_processed` permite calcular
-vueltas al corpus: `tokens_processed / train_tokens`.
+vueltas al corpus de la nueva corrida mediante `run_tokens_processed /
+train_tokens`; el contador histórico queda separado.
 
 ## Recuento de parámetros
 

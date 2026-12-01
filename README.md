@@ -87,7 +87,7 @@ cuando decidas hacerlo:
 python src/prepare_pretraining_next.py --target-tokens 100000000
 python src/tokenize_corpus.py --input data/pretraining_next/train.jsonl --output data/pretraining_next/train.bin
 python src/tokenize_corpus.py --input data/pretraining_next/val.jsonl --output data/pretraining_next/val.bin
-python src/pretrain.py --config configs/pretrain_100m_continue.yaml --steps 20000 --resume-from checkpoints/pretrain_100m/best.pt
+python src/pretrain.py --config configs/pretrain_100m_continue.yaml --steps 9854 --resume-from checkpoints/pretrain_100m/best.pt
 ```
 
 El último comando no se ha ejecutado. Los nuevos checkpoints no utilizan ni

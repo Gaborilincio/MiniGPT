@@ -70,13 +70,14 @@ def scheduled_learning_rate(training, relative_step):
     return base * (training.get("min_lr_ratio", 0.1) + (1.0 - training.get("min_lr_ratio", 0.1)) * (1.0 - progress))
 
 
-def save_checkpoint(path, model, optimizer, scaler, step, tokens, best_val, config):
+def save_checkpoint(path, model, optimizer, scaler, step, tokens, run_tokens, best_val, config):
     payload = {
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
         "scaler": scaler.state_dict(),
         "step": step,
         "tokens_processed": tokens,
+        "run_tokens_processed": run_tokens,
         "best_val_loss": best_val,
         "config": config,
         "python_rng": random.getstate(),
@@ -114,7 +115,7 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
     output_dir.mkdir(parents=True, exist_ok=True)
     log_path = Path(training["log_path"])
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    start_step, tokens_processed, best_val = 0, 0, float("inf")
+    start_step, tokens_processed, run_tokens_processed, best_val = 0, 0, 0, float("inf")
 
     if resume:
         checkpoint_path = Path(resume) if isinstance(resume, (str, Path)) else output_dir / "last.pt"
@@ -128,6 +129,7 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
         scaler.load_state_dict(checkpoint["scaler"])
         start_step = checkpoint["step"]
         tokens_processed = checkpoint["tokens_processed"]
+        run_tokens_processed = checkpoint.get("run_tokens_processed", 0)
         best_val = checkpoint["best_val_loss"]
         random.setstate(checkpoint["python_rng"])
         np.random.set_state(checkpoint["numpy_rng"])
@@ -161,6 +163,7 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
             scaler.scale(loss).backward()
             loss_value += loss.item()
             tokens_processed += inputs.numel()
+            run_tokens_processed += inputs.numel()
         scaler.unscale_(optimizer)
         torch.nn.utils.clip_grad_norm_(model.parameters(), training["grad_clip"])
         scaler.step(optimizer)
@@ -174,14 +177,14 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
             validation = evaluate(model, val_loader, device, amp_enabled, training["eval_batches"], return_details=True)
             val_loss = validation["loss"]
             elapsed = now - started
-            metrics = {"step": step, "tokens_processed": tokens_processed, "train_loss": loss_value, "val_loss": val_loss, "val_batch_losses": validation["batch_losses"], "val_batch_count": validation["batch_count"], "tokens_per_second": tokens_processed / max(elapsed, 1e-6), "learning_rate": learning_rate, "gpu_memory_gib": torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0}
+            metrics = {"step": step, "tokens_processed": tokens_processed, "run_tokens_processed": run_tokens_processed, "corpus_passes": run_tokens_processed / len(train_data.tokens), "train_loss": loss_value, "val_loss": val_loss, "val_batch_losses": validation["batch_losses"], "val_batch_count": validation["batch_count"], "tokens_per_second": run_tokens_processed / max(elapsed, 1e-6), "learning_rate": learning_rate, "gpu_memory_gib": torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0}
             with log_path.open("a", encoding="utf-8") as log:
                 log.write(json.dumps(metrics) + "\n")
             print(f"Validación: loss={val_loss:.10f} batches={validation['batch_count']} min={min(validation['batch_losses']):.6f} max={max(validation['batch_losses']):.6f} lr={learning_rate:.8f}")
             if val_loss < best_val:
                 best_val = val_loss
-                save_checkpoint(output_dir / "best.pt", model, optimizer, scaler, step, tokens_processed, best_val, config)
-            save_checkpoint(output_dir / "last.pt", model, optimizer, scaler, step, tokens_processed, best_val, config)
+                save_checkpoint(output_dir / "best.pt", model, optimizer, scaler, step, tokens_processed, run_tokens_processed, best_val, config)
+            save_checkpoint(output_dir / "last.pt", model, optimizer, scaler, step, tokens_processed, run_tokens_processed, best_val, config)
             if device.type == "cuda":
                 torch.cuda.reset_peak_memory_stats()
     return output_dir / "last.pt"

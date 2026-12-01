@@ -19,7 +19,7 @@ data:
 
 training:
   seed: 42
-  steps: 20000
+  steps: 9854
   eval_every: 250
   eval_batches: 256
   grad_accum_steps: 16

@@ -94,6 +94,20 @@ El último comando no se ha ejecutado. Los nuevos checkpoints no utilizan ni
 sobrescriben `checkpoints/pretrain_100m/last.pt`, `best.pt` ni sus archivos de
 inferencia.
 
+## Corpus limpio preparado
+
+La copia limpia de alta confianza se crea sin tocar `data/pretraining_next`:
+
+```powershell
+python src/create_clean_pretraining.py
+python src/tokenize_corpus.py --input data/pretraining_next_clean/train.jsonl --output data/pretraining_next_clean/train.bin --tokenizer tokenizer/tokenizer_v2.json
+python src/tokenize_corpus.py --input data/pretraining_next_clean/val.jsonl --output data/pretraining_next_clean/val.bin --tokenizer tokenizer/tokenizer_v2.json
+```
+
+La ejecución actual produjo 130.819 documentos y 98.204.603 tokens de train;
+la validación se copió sin cambios y contiene 2.250.222 tokens. Todavía no se
+ha iniciado entrenamiento con esta copia.
+
 ## Resultados
 
 El tamaño del modelo, el vocabulario, las secuencias y los parámetros de

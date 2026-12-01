@@ -9,6 +9,8 @@ from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from src.model import MiniGPT
 from src.model_factory import build_model, count_parameters
 from src.prepare_pretraining_data import stable_bucket
+from src.prepare_pretraining_next import rejection_reason
+from src.pretrain import scheduled_learning_rate
 from src.sft_dataset import SFTDataset
 
 
@@ -46,6 +48,23 @@ class V2Tests(unittest.TestCase):
 
     def test_split_bucket_is_deterministic(self):
         self.assertEqual(stable_bucket("texto estable"), stable_bucket("texto estable"))
+
+    def test_tied_embeddings_are_counted_twice_only_in_state_dict(self):
+        model = build_model({"vocab_size": 64, "contexto": 16, "dimension": 32, "capas": 2, "cabezas": 4, "dropout": 0.0})
+        self.assertIs(model.token_embedding.weight, model.salida.weight)
+        state = model.state_dict()
+        self.assertEqual(state["token_embedding.weight"].data_ptr(), state["salida.weight"].data_ptr())
+        self.assertGreater(sum(t.numel() for t in state.values()), count_parameters(model))
+
+    def test_new_filter_rejects_web_boilerplate_and_broken_lists(self):
+        self.assertEqual(rejection_reason("cookie privacidad javascript " + "palabra " * 50), "boilerplate")
+        self.assertEqual(rejection_reason("\n".join(f"- elemento {i}" for i in range(50))), "broken_list")
+
+    def test_relative_learning_rate_warms_and_decays(self):
+        config = {"learning_rate": 1e-4, "warmup_steps": 2, "decay_steps": 10, "min_lr_ratio": 0.1}
+        self.assertLess(scheduled_learning_rate(config, 1), scheduled_learning_rate(config, 2))
+        self.assertGreater(scheduled_learning_rate(config, 2), scheduled_learning_rate(config, 10))
+        self.assertEqual(scheduled_learning_rate(config, 20), 1e-5)
 
 
 if __name__ == "__main__":

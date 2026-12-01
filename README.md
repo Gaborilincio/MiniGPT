@@ -77,6 +77,23 @@ memoria GPU en `outputs/*_metrics.jsonl`; `last.pt` permite reanudar con
 La procedencia, licencia y limitaciones de los datasets están en
 [`DATASETS.md`](DATASETS.md).
 
+## Siguiente corrida preparada, no iniciada
+
+La preparación paralela está documentada en
+[`docs/pretrain_100m_next.md`](docs/pretrain_100m_next.md). Para ejecutarla
+cuando decidas hacerlo:
+
+```powershell
+python src/prepare_pretraining_next.py --target-tokens 100000000
+python src/tokenize_corpus.py --input data/pretraining_next/train.jsonl --output data/pretraining_next/train.bin
+python src/tokenize_corpus.py --input data/pretraining_next/val.jsonl --output data/pretraining_next/val.bin
+python src/pretrain.py --config configs/pretrain_100m_continue.yaml --steps 20000 --resume-from checkpoints/pretrain_100m/best.pt
+```
+
+El último comando no se ha ejecutado. Los nuevos checkpoints no utilizan ni
+sobrescriben `checkpoints/pretrain_100m/last.pt`, `best.pt` ni sus archivos de
+inferencia.
+
 ## Resultados
 
 El tamaño del modelo, el vocabulario, las secuencias y los parámetros de

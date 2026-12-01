@@ -7,5 +7,6 @@ outputs/*
 tokenizer/tokenizer.json
 tokenizer/tokenizer_v2.json
 data/pretraining/*
+data/pretraining_next/*
 data/sft/*
 !outputs/samples.txt

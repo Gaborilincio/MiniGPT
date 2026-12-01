@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import yaml
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 try:
     from .memmap_dataset import MemmapTokenDataset
@@ -31,7 +31,7 @@ def make_scaler(enabled: bool):
     return torch.amp.GradScaler("cuda", enabled=enabled)
 
 
-def evaluate(model, loader, device, amp_enabled, batches) -> float:
+def evaluate(model, loader, device, amp_enabled, batches, return_details=False):
     model.eval()
     losses = []
     with torch.inference_mode():
@@ -42,7 +42,32 @@ def evaluate(model, loader, device, amp_enabled, batches) -> float:
                 _, loss = model(inputs.to(device), targets.to(device))
             losses.append(loss.item())
     model.train()
-    return float(np.mean(losses)) if losses else float("inf")
+    details = {
+        "loss": float(np.mean(losses)) if losses else float("inf"),
+        "batch_losses": losses,
+        "batch_count": len(losses),
+    }
+    if not losses:
+        return details if return_details else float("inf")
+    return details if return_details else details["loss"]
+
+
+def representative_loader(dataset, batch_size, windows, num_workers, pin_memory):
+    if not windows or windows >= len(dataset):
+        indices = range(len(dataset))
+    else:
+        indices = np.linspace(0, len(dataset) - 1, windows, dtype=np.int64).tolist()
+    return DataLoader(Subset(dataset, indices), batch_size=batch_size, shuffle=False, num_workers=num_workers, pin_memory=pin_memory)
+
+
+def scheduled_learning_rate(training, relative_step):
+    base = training["learning_rate"]
+    warmup = training.get("warmup_steps", 0)
+    decay_steps = max(training.get("decay_steps", 1), warmup + 1)
+    if warmup and relative_step <= warmup:
+        return base * relative_step / warmup
+    progress = min(1.0, max(0.0, (relative_step - warmup) / (decay_steps - warmup)))
+    return base * (training.get("min_lr_ratio", 0.1) + (1.0 - training.get("min_lr_ratio", 0.1)) * (1.0 - progress))
 
 
 def save_checkpoint(path, model, optimizer, scaler, step, tokens, best_val, config):
@@ -80,7 +105,7 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
     train_data = MemmapTokenDataset(Path(data["train_bin"]), data["block_size"])
     val_data = MemmapTokenDataset(Path(data["val_bin"]), data["block_size"])
     train_loader = DataLoader(train_data, batch_size=data["batch_size"], shuffle=True, num_workers=data.get("num_workers", 0), pin_memory=amp_enabled)
-    val_loader = DataLoader(val_data, batch_size=data["batch_size"], shuffle=False, num_workers=data.get("num_workers", 0), pin_memory=amp_enabled)
+    val_loader = representative_loader(val_data, data["batch_size"], data.get("eval_windows", training.get("eval_batches", 20)), data.get("num_workers", 0), amp_enabled)
     model = build_model(model_config).to(device)
     print(f"Parámetros entrenables: {count_parameters(model):,}")
     optimizer = torch.optim.AdamW(model.parameters(), lr=training["learning_rate"], weight_decay=training["weight_decay"])
@@ -92,7 +117,7 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
     start_step, tokens_processed, best_val = 0, 0, float("inf")
 
     if resume:
-        checkpoint_path = output_dir / "last.pt"
+        checkpoint_path = Path(resume) if isinstance(resume, (str, Path)) else output_dir / "last.pt"
         if not checkpoint_path.exists():
             raise FileNotFoundError(f"No existe {checkpoint_path}")
         checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
@@ -119,6 +144,9 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
     started = time.perf_counter()
     last_log = started
     for step in range(start_step + 1, total_steps + 1):
+        learning_rate = scheduled_learning_rate(training, step - start_step)
+        for group in optimizer.param_groups:
+            group["lr"] = learning_rate
         loss_value = 0.0
         for _ in range(accumulation):
             try:
@@ -143,12 +171,13 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
             memory = torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0
             print(f"Paso {step}/{total_steps} | loss={loss_value:.4f} | tokens/s={tokens_per_second:.1f} | GPU GiB={memory:.2f}")
         if step % training["eval_every"] == 0 or step == total_steps:
-            val_loss = evaluate(model, val_loader, device, amp_enabled, training["eval_batches"])
+            validation = evaluate(model, val_loader, device, amp_enabled, training["eval_batches"], return_details=True)
+            val_loss = validation["loss"]
             elapsed = now - started
-            metrics = {"step": step, "tokens_processed": tokens_processed, "train_loss": loss_value, "val_loss": val_loss, "tokens_per_second": tokens_processed / max(elapsed, 1e-6), "gpu_memory_gib": torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0}
+            metrics = {"step": step, "tokens_processed": tokens_processed, "train_loss": loss_value, "val_loss": val_loss, "val_batch_losses": validation["batch_losses"], "val_batch_count": validation["batch_count"], "tokens_per_second": tokens_processed / max(elapsed, 1e-6), "learning_rate": learning_rate, "gpu_memory_gib": torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0}
             with log_path.open("a", encoding="utf-8") as log:
                 log.write(json.dumps(metrics) + "\n")
-            print(f"Validación: loss={val_loss:.4f}")
+            print(f"Validación: loss={val_loss:.10f} batches={validation['batch_count']} min={min(validation['batch_losses']):.6f} max={max(validation['batch_losses']):.6f} lr={learning_rate:.8f}")
             if val_loss < best_val:
                 best_val = val_loss
                 save_checkpoint(output_dir / "best.pt", model, optimizer, scaler, step, tokens_processed, best_val, config)
@@ -163,10 +192,12 @@ def main() -> None:
     parser.add_argument("--config", type=Path, default=Path("configs/pretrain_100m.yaml"))
     parser.add_argument("--steps", type=int)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--resume-from", type=Path)
     args = parser.parse_args()
     if args.steps is not None and args.steps < 1:
         parser.error("--steps debe ser positivo")
-    print(f"Checkpoint final: {train(args.config, args.steps, args.resume)}")
+    resume = args.resume_from if args.resume_from else args.resume
+    print(f"Checkpoint final: {train(args.config, args.steps, resume)}")
 
 
 if __name__ == "__main__":

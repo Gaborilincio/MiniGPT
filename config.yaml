@@ -1,0 +1,29 @@
+model:
+  vocab_size: 4096
+  block_size: 128
+  n_embd: 128
+  n_head: 4
+  n_layer: 4
+  dropout: 0.1
+
+data:
+  train_path: data/processed/train.txt
+  val_path: data/processed/val.txt
+  tokenizer_path: tokenizer/tokenizer.json
+  batch_size: 32
+  num_workers: 0
+
+training:
+  seed: 42
+  epochs: 5
+  learning_rate: 0.0003
+  weight_decay: 0.01
+  eval_interval: 100
+  eval_batches: 20
+  checkpoint_dir: checkpoints
+  device: auto
+
+generation:
+  max_new_tokens: 120
+  temperature: 0.8
+  top_k: 50

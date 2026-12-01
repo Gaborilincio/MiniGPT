@@ -94,7 +94,7 @@ def add_longest(bucket: list[dict], row: dict, limit: int) -> None:
 
 
 def near_key(text: str) -> str:
-    normalized = re.sub(r"\W+", " ", text.lower(), flags=re.UNICODE).strip()
+    normalized = re.sub(r"\W+", " ", (text[:1200] + " " + text[-1200:]).lower(), flags=re.UNICODE).strip()
     return hashlib.sha1((normalized[:800] + " " + normalized[-800:]).encode("utf-8")).hexdigest()
 
 
@@ -111,6 +111,7 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
     rejection_counts = Counter()
     rejection_tokens = Counter()
     domain_counts = Counter()
+    full_near_groups: dict[str, list[dict]] = defaultdict(list)
 
     with input_path.open(encoding="utf-8") as source:
         for row_number, line in enumerate(source, 1):
@@ -123,6 +124,7 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
                 exact_duplicates += 1
             exact_hashes.add(text_hash)
             row = {**row, "_line": row_number, "_audit_tokens": tokens, "_audit_reasons": classify(row)}
+            full_near_groups[near_key(str(row.get("text", "")))].append({"line": row_number, "url": row.get("url"), "tokens": tokens, "sha256": text_hash})
             labels = {item["rule"] for item in row["_audit_reasons"]}
             if labels:
                 rejected_documents += 1
@@ -191,6 +193,13 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
     for row in selected_rows:
         near_groups[near_key(str(row.get("text", "")))].append(row)
     near_pairs = []
+    full_near_pairs = []
+    for group in full_near_groups.values():
+        unique_group = {item["sha256"]: item for item in group}
+        if len(unique_group) > 1:
+            items = list(unique_group.values())
+            for left, right in zip(items, items[1:]):
+                full_near_pairs.append({"left_line": left["line"], "right_line": right["line"], "left_url": left["url"], "right_url": right["url"], "method": "corpus_prefix_suffix_fingerprint"})
     for group in near_groups.values():
         if len(group) > 1:
             for left, right in zip(group, group[1:]):
@@ -210,6 +219,7 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
                 if similarity >= 0.92:
                     near_pairs.append({"left_line": left["_line"], "right_line": right["_line"], "left_url": left.get("url"), "right_url": right.get("url"), "similarity": round(similarity, 4), "method": "same_domain_prefix_similarity"})
     (output_dir / "near_duplicate_candidates.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in near_pairs), encoding="utf-8")
+    (output_dir / "near_duplicate_full_candidates.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in full_near_pairs), encoding="utf-8")
 
     report = {
         "input": str(input_path),
@@ -228,6 +238,7 @@ def audit(input_path: Path, output_dir: Path, sample_size: int = 1000, seed: int
         "rejection_counts_documents": dict(rejection_counts),
         "rejection_counts_tokens": dict(rejection_tokens),
         "near_duplicate_candidates_in_sample": len(near_pairs),
+        "near_duplicate_candidates_full_fingerprint": len(full_near_pairs),
         "seed": seed,
         "rules_are_estimates": True,
         "note": "No se creó un corpus limpio; estos resultados son candidatos para revisión humana.",

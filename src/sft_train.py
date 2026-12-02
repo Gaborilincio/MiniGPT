@@ -21,16 +21,15 @@ except ImportError:
     from sft_dataset import SFTDataset
 
 
-def evaluate(model, loader, device, amp_enabled, limit):
+def evaluate(model, loader, device, limit):
     model.eval()
     losses = []
     with torch.inference_mode():
         for index, (inputs, labels) in enumerate(loader):
             if index >= limit:
                 break
-            with torch.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
-                logits, _ = model(inputs.to(device))
-                losses.append(torch.nn.functional.cross_entropy(logits.flatten(0, 1), labels.to(device).flatten(), ignore_index=-100).item())
+            logits, _ = model(inputs.to(device))
+            losses.append(torch.nn.functional.cross_entropy(logits.flatten(0, 1), labels.to(device).flatten(), ignore_index=-100).item())
     model.train()
     return float(np.mean(losses)) if losses else float("inf")
 
@@ -42,17 +41,15 @@ def train(config_path: Path, pretrained: Path, steps_override: int | None = None
     np.random.seed(training["seed"])
     torch.manual_seed(training["seed"])
     device = torch.device(training.get("device", "cuda"))
-    amp_enabled = bool(training.get("amp", True) and device.type == "cuda")
     train_data = SFTDataset(Path(data["train_jsonl"]), Path(data["tokenizer"]), data["block_size"])
     val_data = SFTDataset(Path(data["val_jsonl"]), Path(data["tokenizer"]), data["block_size"])
-    train_loader = DataLoader(train_data, batch_size=data["batch_size"], shuffle=True, num_workers=data.get("num_workers", 0), pin_memory=amp_enabled)
-    val_loader = DataLoader(val_data, batch_size=data["batch_size"], shuffle=False, num_workers=data.get("num_workers", 0), pin_memory=amp_enabled)
+    train_loader = DataLoader(train_data, batch_size=data["batch_size"], shuffle=True, num_workers=data.get("num_workers", 0), pin_memory=True)
+    val_loader = DataLoader(val_data, batch_size=data["batch_size"], shuffle=False, num_workers=data.get("num_workers", 0), pin_memory=True)
     model = build_model(config["model"]).to(device)
     checkpoint = torch.load(pretrained, map_location="cpu", weights_only=False)
     model.load_state_dict(checkpoint["model"])
     print(f"Parámetros cargados desde cero: {count_parameters(model):,}")
     optimizer = torch.optim.AdamW(model.parameters(), lr=training["learning_rate"], weight_decay=training["weight_decay"])
-    scaler = torch.amp.GradScaler("cuda", enabled=amp_enabled)
     output_dir = Path(training["checkpoint_dir"])
     output_dir.mkdir(parents=True, exist_ok=True)
     log_path = Path(training["log_path"])
@@ -60,9 +57,9 @@ def train(config_path: Path, pretrained: Path, steps_override: int | None = None
     iterator = iter(train_loader)
     best_val = float("inf")
     start = time.perf_counter()
-    optimizer.zero_grad(set_to_none=True)
     total_steps = steps_override or training["steps"]
     for step in range(1, total_steps + 1):
+        optimizer.zero_grad(set_to_none=True)
         train_loss = 0.0
         for _ in range(training["grad_accum_steps"]):
             try:
@@ -71,17 +68,14 @@ def train(config_path: Path, pretrained: Path, steps_override: int | None = None
                 iterator = iter(train_loader)
                 inputs, labels = next(iterator)
             inputs, labels = inputs.to(device), labels.to(device)
-            with torch.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
-                logits, _ = model(inputs)
-                loss = torch.nn.functional.cross_entropy(logits.flatten(0, 1), labels.flatten(), ignore_index=-100) / training["grad_accum_steps"]
-            scaler.scale(loss).backward()
+            logits, _ = model(inputs)
+            loss = torch.nn.functional.cross_entropy(logits.flatten(0, 1), labels.flatten(), ignore_index=-100) / training["grad_accum_steps"]
+            loss.backward()
             train_loss += loss.item()
-        scaler.unscale_(optimizer)
         torch.nn.utils.clip_grad_norm_(model.parameters(), training["grad_clip"])
-        scaler.step(optimizer)
-        scaler.update()
+        optimizer.step()
         if step % training["eval_every"] == 0 or step == total_steps:
-            val_loss = evaluate(model, val_loader, device, amp_enabled, training["eval_batches"])
+            val_loss = evaluate(model, val_loader, device, training["eval_batches"])
             metrics = {"step": step, "train_loss": train_loss, "val_loss": val_loss, "seconds": time.perf_counter() - start}
             with log_path.open("a", encoding="utf-8") as file:
                 file.write(json.dumps(metrics) + "\n")

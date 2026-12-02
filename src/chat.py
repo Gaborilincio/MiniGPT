@@ -19,6 +19,12 @@ def format_messages(messages: list[dict[str, str]]) -> str:
     return "".join(f"<|{message['role']}|>\n{message['content'].strip()}\n" + ("<|eot|>\n" if message["role"] == "assistant" else "") for message in messages)
 
 
+def assistant_prompt(messages: list[dict[str, str]]) -> str:
+    # El turno vacío del asistente no debe cerrarse con <|eot|>: el modelo
+    # continúa justo después de la marca, como en el entrenamiento.
+    return format_messages(messages) + "<|assistant|>\n"
+
+
 def load_chat(checkpoint_path: Path, config_path: Path):
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     tokenizer = Tokenizer.from_file(str(config["data"]["tokenizer"]))
@@ -31,7 +37,7 @@ def load_chat(checkpoint_path: Path, config_path: Path):
 
 
 def generate_response(model, tokenizer, messages, max_new_tokens=120, temperature=0.8, top_k=50) -> str:
-    prompt = format_messages(messages + [{"role": "assistant", "content": ""}])
+    prompt = assistant_prompt(messages)
     ids = tokenizer.encode(prompt).ids
     device = next(model.parameters()).device
     prompt_ids = ids[-model.contexto :]

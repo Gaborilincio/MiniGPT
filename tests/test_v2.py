@@ -14,6 +14,7 @@ from src.audit_clean_pretraining_next import classify
 from src.prepare_wikipedia_es_stream import clean_wikitext, stable_split
 from src.prepare_diverse_sft import signature
 from src.pretrain import scheduled_learning_rate
+from src.chat import assistant_prompt
 from src.sft_dataset import SFTDataset
 
 
@@ -91,6 +92,14 @@ class V2Tests(unittest.TestCase):
         first = {"messages": [{"role": "assistant", "content": "Plan de 4 pasos: prepara, revisa y comparte."}]}
         second = {"messages": [{"role": "assistant", "content": "Plan de 5 pasos: prepara, revisa y comparte."}]}
         self.assertEqual(signature(first), signature(second))
+
+    def test_generation_prompt_ends_open_at_assistant_marker(self):
+        prompt = assistant_prompt([{"role": "user", "content": "Hola"}])
+        self.assertTrue(prompt.endswith("<|assistant|>\n"))
+        self.assertNotIn("<|eot|>", prompt)
+        history = assistant_prompt([{"role": "user", "content": "Hola"}, {"role": "assistant", "content": "Hola."}])
+        self.assertIn("<|eot|>\n", history)
+        self.assertTrue(history.endswith("<|assistant|>\n"))
 
 
 if __name__ == "__main__":

@@ -27,11 +27,22 @@ class SFTDataset(Dataset):
                     prefix = tokenizer.encode(f"<|{role}|>\n", add_special_tokens=False).ids
                     content = tokenizer.encode(str(message["content"]).strip(), add_special_tokens=False).ids
                     suffix = tokenizer.encode("\n", add_special_tokens=False).ids
-                    input_ids.extend(prefix + content + suffix)
-                    labels.extend([-100] * len(prefix) + (content if role == "assistant" else [-100] * len(content)) + [-100] * len(suffix))
-                    if role == "assistant":
+                    input_ids.extend(prefix)
+                    labels.extend([-100] * len(prefix))
+                    content_start = len(input_ids)
+                    input_ids.extend(content)
+                    labels.extend([-100] * len(content))
+                    if role == "assistant" and content:
+                        # Causal LM: el token anterior predice el primer token
+                        # de la respuesta; el último predice <|eot|>.
+                        labels[content_start - 1] = content[0]
+                        for offset in range(1, len(content)):
+                            labels[content_start - 1 + offset] = content[offset]
+                        labels[content_start + len(content) - 1] = eot_id
                         input_ids.append(eot_id)
-                        labels.append(eot_id)
+                        labels.append(-100)
+                    input_ids.extend(suffix)
+                    labels.extend([-100] * len(suffix))
                 input_ids = input_ids[-block_size:]
                 labels = labels[-block_size:]
                 if not any(label != -100 for label in labels):

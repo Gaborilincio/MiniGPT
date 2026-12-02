@@ -47,6 +47,10 @@ class V2Tests(unittest.TestCase):
             inputs, labels = SFTDataset(root / "data.jsonl", root / "tokenizer.json", 32)[0]
             self.assertTrue((labels != -100).any())
             self.assertGreaterEqual(int((labels != -100).sum()), 2)
+            response_ids = tokenizer.encode("respuesta", add_special_tokens=False).ids
+            active_labels = labels[labels != -100].tolist()
+            self.assertEqual(active_labels[0], response_ids[0])
+            self.assertEqual(active_labels[-1], tokenizer.token_to_id("<|eot|>"))
 
     def test_split_bucket_is_deterministic(self):
         self.assertEqual(stable_bucket("texto estable"), stable_bucket("texto estable"))

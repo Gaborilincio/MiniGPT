@@ -12,4 +12,5 @@ data/pretraining_next_clean_audit/*
 data/pretraining_next_clean/*
 data/wikipedia_es_stream/*
 data/sft/*
+data/sft_real/*
 !outputs/samples.txt

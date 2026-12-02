@@ -1,177 +1,160 @@
 # mini-gpt-es
 
-Mini GPT educativo para generar cuentos cortos en español a partir de una
-muestra de TinyStories. El proyecto separa los datos originales de los datos
-procesados, el tokenizador, los checkpoints y las muestras generadas.
+Modelo de experimentación e integración: un LLM implementado desde cero
+(arquitectura, tokenizer, preentrenamiento, SFT e inferencia) para estudiar el
+comportamiento real de un modelo de 98M de parámetros en hardware de consumo.
 
-## Instalación
+**No es un asistente.** Escribe español con formato de diálogo, pero no responde
+preguntas de conocimiento ni mantiene el contexto de forma fiable. El objetivo
+del proyecto es la implementación y la medición, no el producto.
 
-Requiere Python 3.10 o superior.
+- Arquitectura, bucle de entrenamiento, dataset y evaluación: código propio.
+- `datasets` y `tokenizers`: solo descarga y tokenización de corpus.
+- Sin pesos preentrenados, sin Llama, sin Ollama, sin APIs externas.
 
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
+## El modelo
+
+| Componente | Valor |
+|---|---|
+| Parámetros entrenables | 98.032.128 |
+| Capas / dimensión / cabezas | 12 / 768 / 12 |
+| Contexto | 512 tokens |
+| Vocabulario | 16.384 (BPE propio) |
+| Embeddings | atados (`token_embedding` = `salida`) |
+| Precisión | FP32 |
+
+El `state_dict` suma 110.615.040 tensores porque cuenta dos veces la matriz de
+embeddings atada; la diferencia es exactamente 16.384 × 768.
+
+## Datos
+
+| Corpus | Uso | Tokens | Licencia |
+|---|---|---|---|
+| FineWeb2 `spa_Latn` | preentrenamiento web | 98.204.603 | ODC-By |
+| Wikipedia es (dump) | preentrenamiento enciclopédico | 100.006.252 | CC BY-SA 3.0 / GFDL |
+| OpenAssistant `oasst1` (es) | SFT conversacional | 4.715 conversaciones | Apache 2.0 |
+
+Total único de preentrenamiento: **198.210.855 tokens**. Procedencia, filtros y
+limitaciones en [`DATASETS.md`](DATASETS.md).
+
+## Entrenamiento
+
+Preentrenamiento mixto, 15.250 pasos, FP32:
+
+```text
+16.384 tokens/paso   (batch 2 × acumulación 16 × contexto 512)
+249.856.000 tokens procesados (1,26 pasadas sobre el corpus)
+22.497 tokens/s · ~3 h · 2,3 GiB de VRAM
+lr 1e-4 con warmup 200 y decay 5.000 · weight decay 0,1
+val 3,529  (web 3,857 · Wikipedia 3,202)
 ```
 
-Coloca la muestra original en `data/raw/` sin modificarla. Se aceptan archivos
-de texto, JSON o JSONL; para JSON/JSONL el campo recomendado es `text`.
+SFT sobre ese checkpoint, 400 pasos, FP32:
 
-## Flujo de uso
-
-Ejecuta los comandos desde la raíz del proyecto:
-
-```bash
-python src/prepare_data.py --input-dir data/raw --output-dir data/processed
-python src/train_tokenizer.py --data-dir data/processed --output tokenizer/tokenizer.json
-python src/train.py --config config.yaml
-python src/generate.py --config config.yaml --prompt "Había una vez"
+```text
+4.268 ejemplos de train y 244 de validación (tras recortar a 512 tokens)
+batch efectivo 32 · lr 2e-5 · val 3,26 → 2,85
 ```
-
-Los cuentos limpios quedan en `data/processed/train.txt` y `val.txt`, los
-pesos en `checkpoints/` y las muestras en `outputs/samples.txt`.
-
-## Línea conversacional v2 (desde cero)
-
-La línea nueva es paralela a la de cuentos y no sobrescribe sus checkpoints ni
-su tokenizer. Usa `configs/pretrain_100m.yaml`: 12 capas, dimensión 768, 12
-cabezas, contexto 512 y vocabulario BPE objetivo de 16.384 tokens. La
-arquitectura tiene 98.032.128 parámetros entrenables.
-
-```powershell
-# 1. Revisar ejemplos antes de descargar la muestra
-python src/prepare_pretraining_data.py sample --limit 5
-
-# 2. Guardar una muestra; no carga todos los documentos en RAM
-python src/prepare_pretraining_data.py write --limit 10000
-python src/train_tokenizer_v2.py
-python src/tokenize_corpus.py --input data/pretraining/fineweb2_train.jsonl --output data/pretraining/train.bin
-python src/tokenize_corpus.py --input data/pretraining/fineweb2_val.jsonl --output data/pretraining/val.bin
-python src/convert_pretrain_checkpoint.py  # después de crear last.pt
-
-# 3. Smoke test y benchmark de 100 pasos (no inicia una corrida larga)
-python src/pretrain.py --config configs/pretrain_100m.yaml --steps 2
-python src/pretrain.py --config configs/pretrain_100m.yaml --steps 100
-
-# 4. Preparar y revisar el dataset conversacional
-python src/prepare_sft_data.py --limit-per-split 1000 --preview 3
-
-# 5. Ajuste supervisado sobre un checkpoint preentrenado elegido
-python src/sft_train.py --config configs/sft_100m.yaml --pretrained checkpoints/pretrain_100m/best.pt --steps 2
-python src/sft_train.py --config configs/sft_100m.yaml --pretrained checkpoints/pretrain_100m/best.pt
-
-# 6. Evaluación y chat
-python src/evaluate_chat.py --checkpoint checkpoints/sft_100m/best.pt --output outputs/eval_sft.jsonl
-python src/chat.py --checkpoint checkpoints/sft_100m/best.pt
-
-# Generar desde el checkpoint preentrenado convertido
-python src/generate.py --checkpoint checkpoints/pretrain_100m/inference.pt --prompt "La inteligencia artificial" --tokens 80 --temperature 0.8 --top-k 40
-```
-
-El benchmark de 100 pasos debe usarse para decidir el número de tokens y pasos
-de una corrida larga. El código registra pérdida, tokens procesados, tokens/s y
-memoria GPU en `outputs/*_metrics.jsonl`; `last.pt` permite reanudar con
-`--resume`. La pérdida no es una prueba de inteligencia general.
-
-La procedencia, licencia y limitaciones de los datasets están en
-[`DATASETS.md`](DATASETS.md).
-
-## Siguiente corrida preparada, no iniciada
-
-La preparación paralela está documentada en
-[`docs/pretrain_100m_next.md`](docs/pretrain_100m_next.md). Para ejecutarla
-cuando decidas hacerlo:
-
-```powershell
-python src/prepare_pretraining_next.py --target-tokens 100000000
-python src/tokenize_corpus.py --input data/pretraining_next/train.jsonl --output data/pretraining_next/train.bin
-python src/tokenize_corpus.py --input data/pretraining_next/val.jsonl --output data/pretraining_next/val.bin
-python src/pretrain.py --config configs/pretrain_100m_continue.yaml --steps 9854 --resume-from checkpoints/pretrain_100m/best.pt
-```
-
-El último comando no se ha ejecutado. Los nuevos checkpoints no utilizan ni
-sobrescriben `checkpoints/pretrain_100m/last.pt`, `best.pt` ni sus archivos de
-inferencia.
-
-## Corpus limpio preparado
-
-La copia limpia de alta confianza se crea sin tocar `data/pretraining_next`:
-
-```powershell
-python src/create_clean_pretraining.py
-python src/tokenize_corpus.py --input data/pretraining_next_clean/train.jsonl --output data/pretraining_next_clean/train.bin --tokenizer tokenizer/tokenizer_v2.json
-python src/tokenize_corpus.py --input data/pretraining_next_clean/val.jsonl --output data/pretraining_next_clean/val.bin --tokenizer tokenizer/tokenizer_v2.json
-```
-
-La ejecución actual produjo 130.819 documentos y 98.204.603 tokens de train;
-la validación se copió sin cambios y contiene 2.250.222 tokens. Todavía no se
-ha iniciado entrenamiento con esta copia.
-
-## Wikipedia en español por streaming
-
-El dump español se puede procesar sin guardar el XML/BZ2 original. El parser
-lee la URL comprimida página a página, limpia wikitexto y conserva solo los
-binarios tokenizados:
-
-```powershell
-# Prueba pequeña: no escribe el dump ni archivos del corpus
-python src/prepare_wikipedia_es_stream.py --preview 3
-
-# Procesamiento completo: objetivo inicial de 100M tokens
-python src/prepare_wikipedia_es_stream.py `
-  --target-train-tokens 100000000 `
-  --output-dir data/wikipedia_es_stream `
-  --tokenizer tokenizer/tokenizer_v2.json
-```
-
-La ejecución completa conserva aproximadamente 400 MB por cada 100M tokens en
-`uint32`, más estadísticas y metadatos; el dump original de varios GB no se
-guarda localmente. Este paso no inicia entrenamiento.
-
-La auditoría y línea base de Wikipedia están en
-[`docs/wikipedia_mix_audit.md`](docs/wikipedia_mix_audit.md). La configuración
-preparada para mezclar Wikipedia y web, sin iniciar entrenamiento, es
-`configs/pretrain_100m_mix.yaml`.
-
-Cuando decidas iniciarlo, la continuación prevista sería:
-
-```powershell
-python src/pretrain.py `
-  --config configs/pretrain_100m_mix.yaml `
-  --steps 19854 `
-  --resume-from checkpoints/pretrain_100m_continue/best.pt
-```
-
-Este comando no se ha ejecutado.
-
-Para continuar en **FP32 puro** durante 5.000 pasos nuevos desde el mejor
-checkpoint mixto:
-
-```powershell
-python src/pretrain.py `
-  --config configs/pretrain_100m_mix_fp32.yaml `
-  --steps 15250 `
-  --resume-from checkpoints/pretrain_100m_mix/best.pt `
-  --reset-optimizer
-```
-
-`--reset-optimizer` conserva los pesos, pero descarta el optimizador y el
-GradScaler inválido de la corrida anterior. Los nuevos checkpoints se guardan
-en `checkpoints/pretrain_100m_mix_fp32/`.
 
 ## Resultados
 
-El tamaño del modelo, el vocabulario, las secuencias y los parámetros de
-entrenamiento se controlan desde `config.yaml`. Los valores iniciales son
-pequeños para poder probar el flujo en CPU; no representan un modelo listo
-para producción.
+| Caso | Resultado |
+|---|---|
+| «Hola» | «Hola, ¿en qué puedo ayudarte?» |
+| Instrucción simple | formato correcto, contenido pobre |
+| Pregunta factual | falla (capital de Francia) |
+| Seguimiento de contexto | falla (no recuerda el color) |
+| Respuestas largas | repite y alucina con seguridad |
+
+La pérdida baja no es evidencia de inteligencia: mide ajuste al corpus. La
+batería de evaluación son cinco prompts, no un benchmark.
+
+## Por qué no es un asistente
+
+La regla de Chinchilla pide ~20 tokens por parámetro: para 98M, unos 2.000M de
+tokens. Se entrenaron 250M, un 12 % de esa referencia. Con ese presupuesto se
+aprende ortografía, gramática y estilo; no hechos ni razonamiento.
+
+Además: contexto de 512 tokens, corpus web de 98M (una porción mínima del
+español disponible) y Wikipedia sesgada al inicio del dump, no una muestra
+aleatoria.
+
+## Bugs silenciosos corregidos
+
+Cada uno hacía bajar la pérdida sin que el modelo aprendiera:
+
+- `GradScaler` en FP16 congeló los pesos (el paso quedó clavado en 10080).
+- Etiquetas SFT desfasadas un token: pérdida 0,0005 y generación degenerada.
+- `<|eot|>` incluido en el prompt de generación: el modelo continuaba después
+  del cierre del turno.
+- Gradientes limpiados una vez por corrida en vez de por paso.
+- Split de deduplicación con fugas entre train y validación.
+
+## Reproducir
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+
+# Datos de SFT (descarga y filtros)
+python src/prepare_oasst1_es.py
+
+# SFT desde el checkpoint base
+python src/sft_train.py `
+  --config configs/sft_oasst1_es.yaml `
+  --pretrained checkpoints/pretrain_100m_mix_fp32/best_inference.pt
+
+# Evaluación y chat
+python src/evaluate_chat.py `
+  --checkpoint checkpoints/sft_oasst1_es/best.pt `
+  --config configs/sft_oasst1_es.yaml `
+  --output outputs/eval_sft_oasst1_es.jsonl
+python src/chat.py --checkpoint checkpoints/sft_oasst1_es/best.pt --config configs/sft_oasst1_es.yaml
+
+# Pruebas
+python -m unittest discover -s tests -q
+```
+
+Pipeline de preentrenamiento completo: `prepare_pretraining_next.py` →
+`create_clean_pretraining.py` → `tokenize_corpus.py` → `prepare_wikipedia_es_stream.py`
+→ `pretrain.py` con `configs/pretrain_100m_mix_fp32.yaml`. Detalle en
+[`docs/pretrain_100m_next.md`](docs/pretrain_100m_next.md) y
+[`docs/wikipedia_mix_audit.md`](docs/wikipedia_mix_audit.md).
 
 ## Estructura
 
-- `data/raw/`: fuente original, solo lectura para este proyecto.
-- `data/processed/`: cuentos separados en entrenamiento y validación.
-- `tokenizer/`: tokenizador BPE entrenado.
-- `src/`: preparación, dataset, modelo, entrenamiento y generación.
-- `checkpoints/`: pesos guardados durante el entrenamiento.
-- `outputs/`: texto generado para comparar avances.
+```text
+src/            preparación, modelo, preentrenamiento, SFT, inferencia
+configs/        configuraciones de cada corrida
+tests/          pruebas unitarias del pipeline
+docs/           auditorías y resultados
+tokenizer/      tokenizer v2 (generado por train_tokenizer_v2.py; no versionado)
+data/           corpus (no versionado)
+checkpoints/    pesos (no versionado)
+outputs/        métricas y evaluaciones (no versionado)
+```
+
+`data/`, `checkpoints/`, `outputs/` y los tokenizers están en `.gitignore`: el
+repositorio contiene el código y la documentación, no los artefactos.
+
+## Línea legacy
+
+La primera versión generaba cuentos cortos con un modelo pequeño entrenado sobre
+TinyStories. Sus checkpoints y su tokenizer siguen siendo compatibles con
+`generate.py` y su propia configuración; la línea v2 no los sobrescribe.
+
+## Documentación
+
+- [`DATASETS.md`](DATASETS.md): procedencia, licencias y filtros.
+- [`docs/sft_oasst1_es.md`](docs/sft_oasst1_es.md): resultados del SFT y
+  experimentos descartados.
+- [`docs/pretrain_100m_next.md`](docs/pretrain_100m_next.md): corpus limpio.
+- [`docs/wikipedia_mix_audit.md`](docs/wikipedia_mix_audit.md): sesgo y solape
+  de Wikipedia.
+
+## Siguiente paso, si se escala
+
+1-2B de tokens únicos de preentrenamiento (~12-25 h a la velocidad medida) y
+repetir el SFT. Eso da un generador de texto pequeño decente; sigue sin ser un
+asistente. No se ha ejecutado.

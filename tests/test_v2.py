@@ -12,6 +12,7 @@ from src.prepare_pretraining_data import stable_bucket
 from src.prepare_pretraining_next import rejection_reason
 from src.audit_clean_pretraining_next import classify
 from src.prepare_wikipedia_es_stream import clean_wikitext, stable_split
+from src.prepare_diverse_sft import signature
 from src.pretrain import scheduled_learning_rate
 from src.sft_dataset import SFTDataset
 
@@ -85,6 +86,11 @@ class V2Tests(unittest.TestCase):
         self.assertEqual(cleaned, "Título visible Texto útil.")
         self.assertEqual(stable_split("00000000", 20), "val")
         self.assertEqual(stable_split("ffffffff", 20), "train")
+
+    def test_diverse_sft_signature_groups_number_only_template_variants(self):
+        first = {"messages": [{"role": "assistant", "content": "Plan de 4 pasos: prepara, revisa y comparte."}]}
+        second = {"messages": [{"role": "assistant", "content": "Plan de 5 pasos: prepara, revisa y comparte."}]}
+        self.assertEqual(signature(first), signature(second))
 
 
 if __name__ == "__main__":

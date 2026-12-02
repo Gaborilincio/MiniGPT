@@ -13,4 +13,6 @@ data/pretraining_next_clean/*
 data/wikipedia_es_stream/*
 data/sft/*
 data/sft_real/*
+data/sft_real_diverse/*
+data/sft_real_diverse_v2/*
 !outputs/samples.txt

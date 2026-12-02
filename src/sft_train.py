@@ -46,7 +46,7 @@ def train(config_path: Path, pretrained: Path, steps_override: int | None = None
     train_loader = DataLoader(train_data, batch_size=data["batch_size"], shuffle=True, num_workers=data.get("num_workers", 0), pin_memory=True)
     val_loader = DataLoader(val_data, batch_size=data["batch_size"], shuffle=False, num_workers=data.get("num_workers", 0), pin_memory=True)
     model = build_model(config["model"]).to(device)
-    checkpoint = torch.load(pretrained, map_location="cpu", weights_only=False)
+    checkpoint = torch.load(pretrained, map_location="cpu", weights_only=True)
     model.load_state_dict(checkpoint["model"])
     print(f"Parámetros cargados desde cero: {count_parameters(model):,}")
     optimizer = torch.optim.AdamW(model.parameters(), lr=training["learning_rate"], weight_decay=training["weight_decay"])
@@ -90,7 +90,7 @@ def train(config_path: Path, pretrained: Path, steps_override: int | None = None
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("configs/sft_100m.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/sft_oasst1_es.yaml"))
     parser.add_argument("--pretrained", type=Path, required=True)
     parser.add_argument("--steps", type=int)
     args = parser.parse_args()

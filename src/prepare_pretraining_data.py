@@ -33,6 +33,8 @@ def collect(limit: int, output_dir: Path, val_per_mille: int = 20) -> dict:
     if limit < 2 or not 0 < val_per_mille < 500:
         raise ValueError("limit debe ser >= 2 y val_per_mille debe estar entre 1 y 499")
 
+    if output_dir.exists() and any(output_dir.iterdir()):
+        raise FileExistsError(f"La salida ya contiene archivos: {output_dir}")
     dataset = load_dataset(DATASET_ID, CONFIG, split=SPLIT, streaming=True)
     dataset = dataset.shuffle(seed=42, buffer_size=min(10_000, limit * 4))
     output_dir.mkdir(parents=True, exist_ok=True)

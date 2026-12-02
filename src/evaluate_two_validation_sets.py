@@ -27,14 +27,13 @@ def loader_for(path: Path, block_size: int, batch_size: int, windows: int) -> Da
     return DataLoader(Subset(dataset, indices), batch_size=batch_size, shuffle=False, num_workers=0)
 
 
-def evaluate(model, loader, device, amp_enabled: bool) -> dict:
+def evaluate(model, loader, device) -> dict:
     losses = []
     model.eval()
     with torch.inference_mode():
         for inputs, targets in loader:
-            with torch.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
-                logits, _ = model(inputs.to(device), targets.to(device))
-            losses.append(float(torch.nn.functional.cross_entropy(logits.flatten(0, 1), targets.to(device).flatten()).item()))
+            _, loss = model(inputs.to(device), targets.to(device))
+            losses.append(float(loss.item()))
     return {"loss": sum(losses) / len(losses), "batches": len(losses), "min_batch_loss": min(losses), "max_batch_loss": max(losses)}
 
 
@@ -54,10 +53,9 @@ def main() -> None:
     model.load_state_dict(checkpoint["model"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
-    amp_enabled = device.type == "cuda"
     result = {"checkpoint": str(args.checkpoint), "step": checkpoint.get("step"), "best_val_loss": checkpoint.get("best_val_loss"), "validations": {}}
     for name, path in (("web", args.web_val), ("wikipedia", args.wikipedia_val)):
-        result["validations"][name] = {"path": str(path), **evaluate(model, loader_for(path, args.block_size, args.batch_size, args.windows), device, amp_enabled)}
+        result["validations"][name] = {"path": str(path), **evaluate(model, loader_for(path, args.block_size, args.batch_size, args.windows), device)}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))

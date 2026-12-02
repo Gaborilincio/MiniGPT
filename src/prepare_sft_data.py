@@ -20,6 +20,8 @@ def validate_messages(messages) -> bool:
 
 
 def prepare(output_dir: Path, limit_per_split: int | None = None, preview: int = 0) -> dict:
+    if output_dir.exists() and any(output_dir.iterdir()):
+        raise FileExistsError(f"La salida ya contiene archivos: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
     seen = set()
     stats = {"dataset": DATASET_ID, "splits": {}, "duplicates_removed": 0, "invalid_removed": 0}

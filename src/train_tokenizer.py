@@ -14,26 +14,34 @@ def leer_cuentos():
             yield cuento + "<|endoftext|>"
 
 
-tokenizer = Tokenizer(models.BPE(unk_token="<|unk|>"))
-tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
-tokenizer.decoder = decoders.ByteLevel()
+def main() -> None:
+    if OUTPUT_PATH.exists():
+        raise FileExistsError(f"Ya existe {OUTPUT_PATH}; no se sobrescribe")
 
-trainer = trainers.BpeTrainer(
-    vocab_size=8192,
-    min_frequency=2,
-    special_tokens=["<|unk|>", "<|endoftext|>"],
-    initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
-)
+    tokenizer = Tokenizer(models.BPE(unk_token="<|unk|>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder = decoders.ByteLevel()
 
-tokenizer.train_from_iterator(leer_cuentos(), trainer=trainer)
+    trainer = trainers.BpeTrainer(
+        vocab_size=8192,
+        min_frequency=2,
+        special_tokens=["<|unk|>", "<|endoftext|>"],
+        initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+    )
 
-OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-tokenizer.save(str(OUTPUT_PATH))
+    tokenizer.train_from_iterator(leer_cuentos(), trainer=trainer)
 
-ejemplo = "Había una vez un pequeño robot."
-ids = tokenizer.encode(ejemplo).ids
-print("Vocabulario:", tokenizer.get_vocab_size())
-print("Texto:", ejemplo)
-print("Tokens numéricos:", ids)
-print("Reconstruido:", tokenizer.decode(ids))
-print("Guardado en:", OUTPUT_PATH)
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tokenizer.save(str(OUTPUT_PATH))
+
+    ejemplo = "Había una vez un pequeño robot."
+    ids = tokenizer.encode(ejemplo).ids
+    print("Vocabulario:", tokenizer.get_vocab_size())
+    print("Texto:", ejemplo)
+    print("Tokens numéricos:", ids)
+    print("Reconstruido:", tokenizer.decode(ids))
+    print("Guardado en:", OUTPUT_PATH)
+
+
+if __name__ == "__main__":
+    main()

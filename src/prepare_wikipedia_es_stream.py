@@ -90,6 +90,8 @@ def preview(url: str, count: int) -> None:
 def process(url: str, output_dir: Path, tokenizer_path: Path, target_train_tokens: int, val_per_mille: int) -> dict:
     if target_train_tokens < 1:
         raise ValueError("target_train_tokens debe ser positivo")
+    if output_dir.exists() and any(output_dir.iterdir()):
+        raise FileExistsError(f"La salida ya contiene archivos: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
     paths = {"train": output_dir / "train.bin", "val": output_dir / "val.bin"}

@@ -21,8 +21,9 @@ data:
 
 training:
   seed: 42
-  # 10250 pasos existentes + 5000 pasos nuevos.
+  # Reanudado en el paso 3750; el horario de LR se reinicia para los pasos nuevos.
   steps: 15250
+  restart_schedule: true
   eval_every: 250
   eval_batches: 256
   grad_accum_steps: 16
@@ -32,8 +33,6 @@ training:
   min_lr_ratio: 0.1
   weight_decay: 0.1
   grad_clip: 1.0
-  amp: false
-  amp_dtype: float32
   checkpoint_dir: checkpoints/pretrain_100m_mix_fp32
   log_path: outputs/pretrain_100m_mix_fp32_metrics.jsonl
   device: cuda

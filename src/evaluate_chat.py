@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 try:
@@ -32,9 +33,11 @@ def evaluate(checkpoint: Path, config: Path, output: Path) -> None:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--config", type=Path, default=Path("configs/sft_100m.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/sft_oasst1_es.yaml"))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     evaluate(args.checkpoint, args.config, args.output)

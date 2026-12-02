@@ -23,8 +23,6 @@ training:
   learning_rate: 0.00005
   weight_decay: 0.01
   grad_clip: 1.0
-  amp: false
-  amp_dtype: float32
   checkpoint_dir: checkpoints/sft_100m_real_fp32
   log_path: outputs/sft_100m_real_fp32_metrics.jsonl
   device: cuda

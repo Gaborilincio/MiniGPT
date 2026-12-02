@@ -7,8 +7,8 @@ model:
   dropout: 0.0
 
 data:
-  train_jsonl: data/sft_real_diverse_v2/train.jsonl
-  val_jsonl: data/sft_real_diverse_v2/validation.jsonl
+  train_jsonl: data/sft/train.jsonl
+  val_jsonl: data/sft/validation.jsonl
   tokenizer: tokenizer/tokenizer_v2.json
   block_size: 512
   batch_size: 2
@@ -16,15 +16,13 @@ data:
 
 training:
   seed: 42
-  steps: 2000
+  steps: 500
   eval_every: 50
   eval_batches: 20
   grad_accum_steps: 16
   learning_rate: 0.00005
   weight_decay: 0.01
   grad_clip: 1.0
-  amp: false
-  amp_dtype: float32
-  checkpoint_dir: checkpoints/sft_100m_diverse_fp32
-  log_path: outputs/sft_100m_diverse_fp32_metrics.jsonl
+  checkpoint_dir: checkpoints/sft_100m
+  log_path: outputs/sft_100m_metrics.jsonl
   device: cuda

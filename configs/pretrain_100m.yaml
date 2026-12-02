@@ -25,8 +25,6 @@ training:
   learning_rate: 0.0003
   weight_decay: 0.1
   grad_clip: 1.0
-  amp: true
-  amp_dtype: float16
   checkpoint_dir: checkpoints/pretrain_100m
   log_path: outputs/pretrain_100m_metrics.jsonl
   device: cuda

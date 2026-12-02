@@ -15,7 +15,9 @@ from src.prepare_wikipedia_es_stream import clean_wikitext, stable_split
 from src.prepare_diverse_sft import signature
 from src.pretrain import scheduled_learning_rate
 from src.chat import assistant_prompt
+from src.convert_pretrain_checkpoint import convert
 from src.prepare_oasst1_es import build_path
+from src.tokenize_corpus import tokenize
 from src.sft_dataset import SFTDataset
 
 
@@ -88,6 +90,17 @@ class V2Tests(unittest.TestCase):
         self.assertEqual(cleaned, "Título visible Texto útil.")
         self.assertEqual(stable_split("00000000", 20), "val")
         self.assertEqual(stable_split("ffffffff", 20), "train")
+
+    def test_converter_rejects_unlisted_checkpoint(self):
+        with self.assertRaises(ValueError):
+            convert(Path("checkpoints/desconocido.pt"), Path("outputs/x.pt"))
+
+    def test_tokenize_refuses_to_overwrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "train.bin"
+            output.write_bytes(b"x")
+            with self.assertRaises(FileExistsError):
+                tokenize(Path(directory) / "in.jsonl", output, Path("tokenizer/tokenizer_v2.json"))
 
     def test_diverse_sft_signature_groups_number_only_template_variants(self):
         first = {"messages": [{"role": "assistant", "content": "Plan de 4 pasos: prepara, revisa y comparte."}]}

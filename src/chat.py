@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 import torch
@@ -28,7 +29,7 @@ def assistant_prompt(messages: list[dict[str, str]]) -> str:
 def load_chat(checkpoint_path: Path, config_path: Path):
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     tokenizer = Tokenizer.from_file(str(config["data"]["tokenizer"]))
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     requested = config.get("training", {}).get("device", "auto")
     device = torch.device("cuda" if requested == "cuda" and torch.cuda.is_available() else "cpu")
     model = build_model(config["model"]).to(device).eval()
@@ -56,9 +57,11 @@ def generate_response(model, tokenizer, messages, max_new_tokens=120, temperatur
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--config", type=Path, default=Path("configs/sft_100m.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/sft_oasst1_es.yaml"))
     parser.add_argument("--max-new-tokens", type=int, default=120)
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=50)

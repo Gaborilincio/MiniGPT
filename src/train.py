@@ -6,12 +6,15 @@ import torch
 from tokenizers import Tokenizer
 from torch.utils.data import DataLoader
 
-from dataset import CuentosDataset
-from model import MiniGPT
+try:
+    from .dataset import CuentosDataset
+    from .model import MiniGPT
+except ImportError:
+    from dataset import CuentosDataset
+    from model import MiniGPT
 
 CONTEXTO = 512
 CHECKPOINTS = Path("checkpoints/v2_contexto512")
-CHECKPOINTS.mkdir(exist_ok=True)
 
 
 def evaluar(modelo, cargador, dispositivo, usar_amp):
@@ -58,6 +61,8 @@ def main():
 
     if args.steps < 1 or args.batch_size < 1 or args.eval_every < 1:
         parser.error("steps, batch-size y eval-every deben ser mayores que cero")
+
+    CHECKPOINTS.mkdir(parents=True, exist_ok=True)
 
     usar_amp = torch.cuda.is_available()
     dispositivo = torch.device("cuda" if usar_amp else "cpu")
@@ -159,7 +164,7 @@ def main():
                     mejor_val,
                     vocab_size,
                 )
-                print("Guardado: checkpoints/best.pt")
+                print(f"Guardado: {CHECKPOINTS / 'best.pt'}")
 
             guardar(
                 CHECKPOINTS / "last.pt",

@@ -59,6 +59,8 @@ def prepare(target_tokens: int, output_dir: Path, tokenizer_path: Path, val_per_
         raise ValueError("val_per_mille debe estar entre 1 y 499")
 
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    if output_dir.exists() and any(output_dir.iterdir()):
+        raise FileExistsError(f"La salida ya contiene archivos: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
     train_path, val_path = output_dir / "train.jsonl", output_dir / "val.jsonl"
     counters = Counter()

@@ -27,19 +27,14 @@ def get_device(value: str) -> torch.device:
     return torch.device("cuda" if value == "cuda" else "cpu")
 
 
-def make_scaler(enabled: bool):
-    return torch.amp.GradScaler("cuda", enabled=enabled)
-
-
-def evaluate(model, loader, device, amp_enabled, batches, return_details=False):
+def evaluate(model, loader, device, batches, return_details=False):
     model.eval()
     losses = []
     with torch.inference_mode():
         for index, (inputs, targets) in enumerate(loader):
             if index >= batches:
                 break
-            with torch.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
-                _, loss = model(inputs.to(device), targets.to(device))
+            _, loss = model(inputs.to(device), targets.to(device))
             losses.append(loss.item())
     model.train()
     details = {
@@ -70,11 +65,10 @@ def scheduled_learning_rate(training, relative_step):
     return base * (training.get("min_lr_ratio", 0.1) + (1.0 - training.get("min_lr_ratio", 0.1)) * (1.0 - progress))
 
 
-def save_checkpoint(path, model, optimizer, scaler, step, tokens, run_tokens, best_val, config):
+def save_checkpoint(path, model, optimizer, step, tokens, run_tokens, best_val, config):
     payload = {
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
-        "scaler": scaler.state_dict(),
         "step": step,
         "tokens_processed": tokens,
         "run_tokens_processed": run_tokens,
@@ -101,7 +95,6 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
     np.random.seed(seed)
     torch.manual_seed(seed)
     device = get_device(training.get("device", "cuda"))
-    amp_enabled = bool(training.get("amp", True) and device.type == "cuda")
 
     train_paths = [Path(path) for path in (data["train_bins"] if "train_bins" in data else [data["train_bin"]])]
     val_paths = [Path(path) for path in (data["val_bins"] if "val_bins" in data else [data["val_bin"]])]
@@ -109,12 +102,11 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
     val_parts = [MemmapTokenDataset(path, data["block_size"]) for path in val_paths]
     train_data = train_parts[0] if len(train_parts) == 1 else ConcatDataset(train_parts)
     train_token_capacity = sum(len(part.tokens) for part in train_parts)
-    train_loader = DataLoader(train_data, batch_size=data["batch_size"], shuffle=True, num_workers=data.get("num_workers", 0), pin_memory=amp_enabled)
-    val_loaders = [representative_loader(part, data["batch_size"], data.get("eval_windows", training.get("eval_batches", 20)), data.get("num_workers", 0), amp_enabled) for part in val_parts]
+    train_loader = DataLoader(train_data, batch_size=data["batch_size"], shuffle=True, num_workers=data.get("num_workers", 0), pin_memory=True)
+    val_loaders = [representative_loader(part, data["batch_size"], data.get("eval_windows", training.get("eval_batches", 20)), data.get("num_workers", 0), True) for part in val_parts]
     model = build_model(model_config).to(device)
     print(f"Parámetros entrenables: {count_parameters(model):,}")
     optimizer = torch.optim.AdamW(model.parameters(), lr=training["learning_rate"], weight_decay=training["weight_decay"])
-    scaler = make_scaler(amp_enabled)
     output_dir = Path(training["checkpoint_dir"])
     output_dir.mkdir(parents=True, exist_ok=True)
     log_path = Path(training["log_path"])
@@ -131,7 +123,6 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
         model.load_state_dict(checkpoint["model"])
         if not reset_optimizer:
             optimizer.load_state_dict(checkpoint["optimizer"])
-            scaler.load_state_dict(checkpoint["scaler"])
         start_step = checkpoint["step"]
         tokens_processed = checkpoint["tokens_processed"]
         run_tokens_processed = checkpoint.get("run_tokens_processed", 0)
@@ -143,7 +134,7 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
         message = f"Reanudando en paso {start_step}, tokens={tokens_processed:,}"
         if reset_optimizer:
-            message += "; optimizador/scaler reiniciados"
+            message += "; optimizador reiniciado"
         print(message)
 
     total_steps = steps_override or training["steps"]
@@ -152,9 +143,11 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
     optimizer.zero_grad(set_to_none=True)
     model.train()
     started = time.perf_counter()
-    last_log = started
     for step in range(start_step + 1, total_steps + 1):
-        learning_rate = scheduled_learning_rate(training, step - start_step)
+        # restart_schedule rehace warmup/decay al reanudar; por defecto el
+        # horario es absoluto y reanudar no sube la tasa de aprendizaje.
+        relative_step = step - start_step if training.get("restart_schedule", False) else step
+        learning_rate = scheduled_learning_rate(training, relative_step)
         for group in optimizer.param_groups:
             group["lr"] = learning_rate
         loss_value = 0.0
@@ -164,26 +157,23 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
             except StopIteration:
                 iterator = iter(train_loader)
                 inputs, targets = next(iterator)
-            inputs, targets = inputs.to(device, non_blocking=amp_enabled), targets.to(device, non_blocking=amp_enabled)
-            with torch.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
-                _, loss = model(inputs, targets)
-                loss = loss / accumulation
-            scaler.scale(loss).backward()
+            inputs, targets = inputs.to(device, non_blocking=True), targets.to(device, non_blocking=True)
+            _, loss = model(inputs, targets)
+            loss = loss / accumulation
+            loss.backward()
             loss_value += loss.item()
             tokens_processed += inputs.numel()
             run_tokens_processed += inputs.numel()
-        scaler.unscale_(optimizer)
         torch.nn.utils.clip_grad_norm_(model.parameters(), training["grad_clip"])
-        scaler.step(optimizer)
-        scaler.update()
+        optimizer.step()
         now = time.perf_counter()
         if step == 1 or step % 25 == 0 or step == total_steps:
-            tokens_per_second = tokens_processed / max(now - started, 1e-6)
+            tokens_per_second = run_tokens_processed / max(now - started, 1e-6)
             memory = torch.cuda.max_memory_allocated() / 1024**3 if device.type == "cuda" else 0.0
             print(f"Paso {step}/{total_steps} | loss={loss_value:.4f} | tokens/s={tokens_per_second:.1f} | GPU GiB={memory:.2f}")
         if step % training["eval_every"] == 0 or step == total_steps:
             validations = {
-                name: evaluate(model, loader, device, amp_enabled, training["eval_batches"], return_details=True)
+                name: evaluate(model, loader, device, training["eval_batches"], return_details=True)
                 for name, loader in zip(("web", "wikipedia") if len(val_loaders) == 2 else ("validation",), val_loaders)
             }
             val_loss = float(np.mean([result["loss"] for result in validations.values()]))
@@ -195,8 +185,8 @@ def train(config_path: Path, steps_override: int | None = None, resume: bool = F
             print(f"Validación: loss={val_loss:.10f} separadas={metrics['val_losses']} batches={validation['batch_count']} lr={learning_rate:.8f}")
             if val_loss < best_val:
                 best_val = val_loss
-                save_checkpoint(output_dir / "best.pt", model, optimizer, scaler, step, tokens_processed, run_tokens_processed, best_val, config)
-            save_checkpoint(output_dir / "last.pt", model, optimizer, scaler, step, tokens_processed, run_tokens_processed, best_val, config)
+                save_checkpoint(output_dir / "best.pt", model, optimizer, step, tokens_processed, run_tokens_processed, best_val, config)
+            save_checkpoint(output_dir / "last.pt", model, optimizer, step, tokens_processed, run_tokens_processed, best_val, config)
             if device.type == "cuda":
                 torch.cuda.reset_peak_memory_stats()
     return output_dir / "last.pt"

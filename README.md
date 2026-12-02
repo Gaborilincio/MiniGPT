@@ -127,7 +127,7 @@ Pipeline de preentrenamiento completo: `prepare_pretraining_next.py` →
 
 ```text
 src/            preparación, modelo, preentrenamiento, SFT, inferencia
-configs/        configuraciones de cada corrida
+configs/        configuraciones activas (`configs/archive/`: corridas descartadas)
 tests/          pruebas unitarias del pipeline
 docs/           auditorías y resultados
 tokenizer/      tokenizer v2 (generado por train_tokenizer_v2.py; no versionado)

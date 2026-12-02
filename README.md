@@ -67,7 +67,8 @@ batch efectivo 32 · lr 2e-5 · val 3,26 → 2,85
 | Respuestas largas | repite y alucina con seguridad |
 
 La pérdida baja no es evidencia de inteligencia: mide ajuste al corpus. La
-batería de evaluación son cinco prompts, no un benchmark.
+batería de evaluación son cinco prompts, no un benchmark. Transcripciones
+completas, sin editar, en [`docs/salidas_reales.md`](docs/salidas_reales.md).
 
 ## Por qué no es un asistente
 
@@ -147,6 +148,8 @@ TinyStories. Sus checkpoints y su tokenizer siguen siendo compatibles con
 ## Documentación
 
 - [`DATASETS.md`](DATASETS.md): procedencia, licencias y filtros.
+- [`docs/salidas_reales.md`](docs/salidas_reales.md): transcripciones del modelo
+  base y del SFT, sin editar.
 - [`docs/sft_oasst1_es.md`](docs/sft_oasst1_es.md): resultados del SFT y
   experimentos descartados.
 - [`docs/pretrain_100m_next.md`](docs/pretrain_100m_next.md): corpus limpio.

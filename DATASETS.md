@@ -42,3 +42,19 @@ veracidad factual, ausencia de sesgos ni seguridad perfecta del contenido.
   Wikimedia; conservar atribución y revisar términos antes de redistribuir.
 - El procesador genera binarios `uint32` con el tokenizer v2, separando train y
   validation por hash estable.
+
+## Ajuste conversacional alternativo: OpenAssistant/oasst1
+
+- Repositorio: [OpenAssistant/oasst1](https://huggingface.co/datasets/OpenAssistant/oasst1)
+- Licencia declarada: Apache 2.0.
+- Contenido: conversaciones humanas multirrespuesta anotadas por voluntarios,
+  con etiquetas de calidad (`helpfulness`) y campo `lang`.
+- Uso previsto: sustituir `SFT-General-Spanish-50K` como fuente de SFT, porque
+  ese corpus resulto ser una plantilla editorial con palabras intercambiadas.
+- Filtros del pipeline: solo `lang == "es"`, mensajes no borrados ni sinteticos,
+  `review_result` no falso, respuesta con `rank == 0` y `helpfulness >= 0.5`,
+  hilos alternando usuario/asistente, deduplicacion por SHA-256 y split estable
+  90/5/5.
+- Limitaciones: las respuestas son de voluntarios, no verificadas por expertos;
+  pueden contener errores, sesgos o datos personales. El pipeline no garantiza
+  veracidad ni seguridad.

@@ -16,8 +16,9 @@ class SFTDataset(Dataset):
         tokenizer = Tokenizer.from_file(str(tokenizer_path))
         pad_id = tokenizer.token_to_id("<|unk|>")
         eot_id = tokenizer.token_to_id("<|eot|>")
-        if pad_id is None or eot_id is None:
-            raise ValueError("El tokenizer v2 debe incluir <|unk|> y <|eot|>")
+        user_id = tokenizer.token_to_id("<|user|>")
+        if pad_id is None or eot_id is None or user_id is None:
+            raise ValueError("El tokenizer v2 debe incluir <|unk|>, <|eot|> y <|user|>")
         with path.open(encoding="utf-8") as file:
             for line in file:
                 record = json.loads(line)
@@ -45,6 +46,10 @@ class SFTDataset(Dataset):
                     labels.extend([-100] * len(suffix))
                 input_ids = input_ids[-block_size:]
                 labels = labels[-block_size:]
+                # Sin marca de usuario el recorte dejó solo texto de respuesta:
+                # el modelo aprendería a responder sin pregunta.
+                if user_id not in input_ids:
+                    continue
                 if not any(label != -100 for label in labels):
                     continue
                 padding = block_size - len(input_ids)

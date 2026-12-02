@@ -15,6 +15,7 @@ from src.prepare_wikipedia_es_stream import clean_wikitext, stable_split
 from src.prepare_diverse_sft import signature
 from src.pretrain import scheduled_learning_rate
 from src.chat import assistant_prompt
+from src.prepare_oasst1_es import build_path
 from src.sft_dataset import SFTDataset
 
 
@@ -92,6 +93,29 @@ class V2Tests(unittest.TestCase):
         first = {"messages": [{"role": "assistant", "content": "Plan de 4 pasos: prepara, revisa y comparte."}]}
         second = {"messages": [{"role": "assistant", "content": "Plan de 5 pasos: prepara, revisa y comparte."}]}
         self.assertEqual(signature(first), signature(second))
+
+    def test_sft_drops_window_without_user_marker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tokenizer = Tokenizer(models.BPE(unk_token="<|unk|>"))
+            tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel()
+            tokenizer.train_from_iterator(["hola respuesta <|system|> <|user|> <|assistant|> <|eot|>"], trainers.BpeTrainer(vocab_size=64, special_tokens=["<|unk|>", "<|eot|>", "<|system|>", "<|user|>", "<|assistant|>"]))
+            tokenizer.save(str(root / "tokenizer.json"))
+            long_answer = " ".join(["palabra"] * 200)
+            (root / "data.jsonl").write_text(json.dumps({"messages": [{"role": "user", "content": "pregunta"}, {"role": "assistant", "content": long_answer}]}) + "\n", encoding="utf-8")
+            self.assertEqual(len(SFTDataset(root / "data.jsonl", root / "tokenizer.json", 16)), 0)
+
+    def test_oasst1_builds_alternating_spanish_thread(self):
+        base = {"lang": "es", "deleted": False, "review_result": True, "synthetic": False}
+        by_id = {
+            "a": {**base, "message_id": "a", "parent_id": None, "role": "prompter", "text": "Hola"},
+            "b": {**base, "message_id": "b", "parent_id": "a", "role": "assistant", "text": "Hola, ¿qué tal?"},
+            "c": {**base, "message_id": "c", "parent_id": "b", "role": "prompter", "text": "Bien"},
+            "d": {**base, "message_id": "d", "parent_id": "c", "role": "assistant", "text": "Me alegro"},
+        }
+        self.assertEqual([m["role"] for m in build_path("d", by_id)], ["user", "assistant", "user", "assistant"])
+        by_id["c"]["lang"] = "en"
+        self.assertIsNone(build_path("d", by_id))
 
     def test_generation_prompt_ends_open_at_assistant_marker(self):
         prompt = assistant_prompt([{"role": "user", "content": "Hola"}])
